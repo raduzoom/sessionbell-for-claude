@@ -61,6 +61,11 @@
   --av-mauve-bg: #E6DFEB; --av-mauve-ink: #534064;
   --av-sand-bg: #EDE4CF; --av-sand-ink: #5E4C22;
   --av-stone-bg: #E4E2DD; --av-stone-ink: #4A463F;
+  /* Folder pill colours (projects.json "color"): muted, away from the Asked/Stuck/Blocked badge hues. */
+  --pc-clay-bg: #F2DFD5; --pc-clay-ink: #7A3E26; --pc-lavender-bg: #E7E0F2; --pc-lavender-ink: #4E3A78;
+  --pc-teal-bg: #D5EAE6; --pc-teal-ink: #1F5752; --pc-sand-bg: #EFE5CC; --pc-sand-ink: #614A12;
+  --pc-rose-bg: #F1DCE2; --pc-rose-ink: #7A3349; --pc-slate-bg: #E1E4E8; --pc-slate-ink: #424A55;
+  --pc-sage-bg: #DFE8DA; --pc-sage-ink: #3C5634;
 }
 
 /* ---------- Dark ---------- */
@@ -93,6 +98,10 @@
   --av-mauve-bg: #3F3549; --av-mauve-ink: #E6DAF0;
   --av-sand-bg: #46402F; --av-sand-ink: #EFE5CA;
   --av-stone-bg: #3B3A37; --av-stone-ink: #E4E1DA;
+  --pc-clay-bg: #4A3027; --pc-clay-ink: #F4CDBB; --pc-lavender-bg: #352D4B; --pc-lavender-ink: #DCD0F5;
+  --pc-teal-bg: #223E3B; --pc-teal-ink: #BFE6E0; --pc-sand-bg: #433A22; --pc-sand-ink: #EEDDAE;
+  --pc-rose-bg: #45293A; --pc-rose-ink: #F2C9D6; --pc-slate-bg: #32373E; --pc-slate-ink: #D5DAE0;
+  --pc-sage-bg: #2E3A2B; --pc-sage-ink: #D0E2C8;
 }
 
 /* ---------- Glass (large surfaces only) ---------- */
@@ -228,6 +237,36 @@
 .row-wrap { position: relative; display: flex; align-items: center; border-radius: var(--r-md); }
 .row-wrap > .row { flex: 1; min-width: 0; width: auto; }
 .row-wrap.is-selected { background: var(--sel); }
+/* Folder pills (added 2026-12-02): the folder name above each same-folder group of rows. */
+.fpill { display: flex; width: fit-content; align-items: center; gap: 6px; height: 22px; max-width: calc(100% - 32px); margin: 8px 0 0 16px; padding: 0 10px; border-radius: var(--r-pill); font: 500 12px/16px var(--font); }
+.row-wrap.after-group { margin-top: 16px; } /* ends the group above: this row has no pill */
+.pc-clay { background: var(--pc-clay-bg); color: var(--pc-clay-ink); }
+/* Project bar pills in their project's colour (added 2026-12-02): tinted; selected = the colour's ink as fill. */
+.pill.tint { background: var(--t-bg); color: var(--t-ink); border-color: transparent; }
+.pill.tint:hover, .pill.tint.is-hover { box-shadow: inset 0 0 0 999px var(--hover); }
+.pill.tint:active, .pill.tint.is-pressed { box-shadow: inset 0 0 0 999px var(--press); }
+.pill.tint.is-active { background: var(--t-ink); color: var(--t-bg); box-shadow: none; }
+.pill.tint .pc { background: color-mix(in srgb, currentColor 14%, transparent); }
+.pill.tint.is-active .pc { background: color-mix(in srgb, currentColor 22%, transparent); }
+.tint-clay { --t-bg: var(--pc-clay-bg); --t-ink: var(--pc-clay-ink); }
+.tint-lavender { --t-bg: var(--pc-lavender-bg); --t-ink: var(--pc-lavender-ink); }
+.tint-teal { --t-bg: var(--pc-teal-bg); --t-ink: var(--pc-teal-ink); }
+.tint-sand { --t-bg: var(--pc-sand-bg); --t-ink: var(--pc-sand-ink); }
+.tint-rose { --t-bg: var(--pc-rose-bg); --t-ink: var(--pc-rose-ink); }
+.tint-slate { --t-bg: var(--pc-slate-bg); --t-ink: var(--pc-slate-ink); }
+.tint-sage { --t-bg: var(--pc-sage-bg); --t-ink: var(--pc-sage-ink); }
+.pc-lavender { background: var(--pc-lavender-bg); color: var(--pc-lavender-ink); }
+.pc-teal { background: var(--pc-teal-bg); color: var(--pc-teal-ink); }
+.pc-sand { background: var(--pc-sand-bg); color: var(--pc-sand-ink); }
+.pc-rose { background: var(--pc-rose-bg); color: var(--pc-rose-ink); }
+.pc-slate { background: var(--pc-slate-bg); color: var(--pc-slate-ink); }
+.pc-sage { background: var(--pc-sage-bg); color: var(--pc-sage-ink); }
+.fp-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The pill's + (added 2026-12-03): a new session in that folder. 18 px circle, 24 px target, tip on hover and focus. */
+/* Right-click a pill (added 2026-12-03): a menu with "New session in <folder>". */
+.fpill-wrap { position: relative; }
+.fpill-wrap.has-menu .fpill { cursor: context-menu; }
+a.menu-item { text-decoration: none; }
 .row-wrap .row.is-selected { background: transparent; }
 .lay-half .row-wrap:hover { background: var(--hover); }
 .lay-half .row-wrap .row:hover { background: transparent; }
@@ -569,7 +608,7 @@ a.btn { text-decoration: none; }
   }
   // A folder's letters: "feather-note" → FN, "gitSync" → GS, "image-resizer (worktree)" → IR.
   function folderMonogram(repo) {
-    var s = str(repo).replace(/\s*\(worktree\)\s*$/, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_.]+/g, ' ');
+    var s = folderKey({ repo: repo }).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_.]+/g, ' ');
     return s.trim() ? monogram(s) : null;
   }
   function shortName(child, parent) {
@@ -718,6 +757,60 @@ a.btn { text-decoration: none; }
     out.caughtUp = out.caughtUp.slice(0, CAUGHT_UP_MAX);
     return out;
   }
+  // Folder pills (added 2026-12-02): a row's folder, worktrees joined to their folder; '' when unknown.
+  function folderKey(card) {
+    return typeof card.repo === 'string' ? card.repo.replace(/\s*\(worktree\)\s*$/, '').trim() : '';
+  }
+  // Pill colours (added 2026-12-02): a project's "color" in projects.json, one of these; anything else is slate.
+  var PILL_COLORS = { clay: 1, lavender: 1, teal: 1, sand: 1, rose: 1, slate: 1, sage: 1 };
+  function pillColor(project) {
+    var c = project && project.color;
+    return typeof c === 'string' && own(PILL_COLORS, c) ? c : 'slate';
+  }
+  // The group a row belongs to: its project and folder name, so two projects' "website" folders stay apart.
+  function groupKey(card) {
+    var name = folderKey(card);
+    return name ? (typeof card.project === 'string' ? card.project : '') + '\u0000' + name : '';
+  }
+  // Same-folder rows in one section move together, where the first of them is; order inside is kept.
+  function groupByFolder(cards) {
+    var buckets = [], byKey = Object.create(null);
+    cards.forEach(function (c) {
+      var k = groupKey(c);
+      if (!k) { buckets.push([c]); return; }
+      if (!own(byKey, k)) { byKey[k] = []; buckets.push(byKey[k]); }
+      byKey[k].push(c);
+    });
+    return [].concat.apply([], buckets);
+  }
+  // Quieter: read (pinned) cards stay at the end (Pinned, 2026-11-15), grouped among themselves.
+  function groupQuiet(cards) {
+    return groupByFolder(cards.filter(function (c) { return c.state !== 'read'; }))
+      .concat(groupByFolder(cards.filter(function (c) { return c.state === 'read'; })));
+  }
+  // Per row: 'pill' starts a group, 'gap' ends one before a row with no folder, '' continues. prevKey is the
+  // group of the row just above (a scheduled row after the last Needs-you group gets a gap too).
+  function pillMarks(cards, prevKey) {
+    var prev = prevKey;
+    return cards.map(function (c) {
+      var k = groupKey(c), m = k ? (k !== prev ? 'pill' : '') : (prev ? 'gap' : '');
+      prev = k;
+      return m;
+    });
+  }
+
+  // The folder a group's + starts a new session in (added 2026-12-03): the status.json "folders" entry with
+  // the row's project and folder name (most recently used first, so a same-named pair picks the newer one).
+  // Null when the scanner didn't list it (missing, temporary): then the pill has no +.
+  function folderOf(card, folders) {
+    var name = folderKey(card);
+    if (!name || !Array.isArray(folders)) return null;
+    for (var i = 0; i < folders.length; i++) {
+      var f = folders[i];
+      if (f && f.name === name && (f.project === undefined ? null : f.project) === (card.project === undefined ? null : card.project)) return f;
+    }
+    return null;
+  }
 
   var loadSeq = 0;
   function load() {
@@ -763,7 +856,7 @@ a.btn { text-decoration: none; }
       if (typeof p.id !== 'string') return;
       var c = count(function (x) { return x.project === p.id; });
       var av = p.comingSoon ? 'stone' : AVATARS[colour++ % AVATARS.length];
-      items.push({ id: p.id, name: str(p.name) || p.id, mono: monogram(p.name || p.id), av: av,
+      items.push({ id: p.id, name: str(p.name) || p.id, mono: monogram(p.name || p.id), av: av, pc: pillColor(p),
                    soon: !!p.comingSoon, children: list(p.children), n: c.n, a: c.a });
     });
     return items;
@@ -779,13 +872,14 @@ a.btn { text-decoration: none; }
     var d = S.data;
     var v = { needs: [], sched: [], working: [], stale: [], quiet: [], hidden: [], caughtUp: [], nav: [] };
     if (!d || d.error) return v;
-    v.needs = d.main.filter(matches);
+    // Folder pills: same-folder rows move together (not scheduled or hidden rows); v.nav follows this order.
+    v.needs = groupByFolder(d.main.filter(matches));
     v.sched = d.scheduled.filter(matches);
-    v.working = d.working.filter(matches);
-    v.stale = d.stale.filter(matches);
-    v.quiet = d.quiet.filter(matches);
+    v.working = groupByFolder(d.working.filter(matches));
+    v.stale = groupByFolder(d.stale.filter(matches));
+    v.quiet = groupQuiet(d.quiet.filter(matches));
     v.hidden = d.hidden.filter(matches);
-    v.caughtUp = list(d.caughtUp).filter(matches);
+    v.caughtUp = groupByFolder(list(d.caughtUp).filter(matches));
     v.nav = v.needs.concat(v.sched, v.working, S.expStale ? v.stale : [], v.quiet, S.expCaught ? v.caughtUp : []);
     return v;
   }
@@ -976,15 +1070,16 @@ a.btn { text-decoration: none; }
   }
   // The pointer's spot is kept relative to the row, so the menu stays put across re-renders and scrolling.
   // From the keyboard (Shift+F10, the menu key) there is no pointer: open it under the row's start.
-  function openCtx(e, sid) {
+  // A folder pill's menu (added 2026-12-03) uses the same placing, with its own name, item and no return key.
+  function openCtx(e, sid, name, back, first) {
     e.preventDefault();
     if (S.busy) return;
     var r = e.currentTarget.getBoundingClientRect();
     var mouse = e.clientX || e.clientY;
-    S.menu = 'ctx:' + sid;
+    S.menu = name || 'ctx:' + sid;
     S.ctxAt = mouse ? { x: e.clientX - r.left, y: e.clientY - r.top } : { x: 16, y: r.height };
-    S.menuReturn = 'row:' + sid;
-    S.focusNext = 'menu:pin';
+    S.menuReturn = name ? back : 'row:' + sid;
+    S.focusNext = first || 'menu:pin';
     render();
   }
   // Keep the right-click menu inside the list: shift it left near the right edge, open it upward near the bottom.
@@ -1039,10 +1134,10 @@ a.btn { text-decoration: none; }
     S.focusNext = open ? 'pick:q' : 'new:btn';
     render();
   }
-  function startNew(name) {
+  function startNew(name, back) {
     // Let the browser follow the link first (a link taken out of the page doesn't open), then close the picker.
     setTimeout(function () {
-      S.menu = null; S.focusNext = 'new:btn';
+      S.menu = null; S.focusNext = back || 'new:btn';
       showToast(name ? 'Opening a new session in ' + name : 'Opening a new session in Claude', null);
       render();
     }, 50);
@@ -1144,7 +1239,13 @@ a.btn { text-decoration: none; }
     var m = null;
     items.forEach(function (p) { if (p.id === card.project) m = p; });
     var text = folderMonogram(card.repo) || (m ? m.mono : '?');
-    return h('span', { class: 'av ' + (cls || '') + ' av-' + (m ? (m.soon ? 'stone' : m.av) : 'stone'), 'aria-hidden': 'true', text: text });
+    return h('span', { class: 'av ' + (cls || '') + ' ' + avClass(card, items), 'aria-hidden': 'true', text: text });
+  }
+  // The avatar colour class of a session's project ('av-stone' when unknown or coming soon).
+  function avClass(card, items) {
+    var m = null;
+    items.forEach(function (p) { if (p.id === card.project) m = p; });
+    return 'av-' + (m ? (m.soon ? 'stone' : m.av) : 'stone');
   }
   function projectName(card, items) {
     var name = card.project, sub = null;
@@ -1163,13 +1264,15 @@ a.btn { text-decoration: none; }
         // Before the first load (or during an error) the saved project may not be listed: then "All" is the
         // toolbar's Tab stop, so the bar can always be reached (review finding).
         var stop = S.project === p.id || (i === 0 && !items.some(function (x) { return x.id === S.project; }));
-        return pillButton(p, S.project === p.id, err, 'pill:' + p.id, function () { setProject(p.id); }, p.id === 'all' ? 'All' : p.name, stop);
+        return pillButton(p, S.project === p.id, err, 'pill:' + p.id, function () { setProject(p.id); }, p.id === 'all' ? 'All' : p.name, stop,
+                          p.id === 'all' || p.soon ? null : p.pc);
       }));
   }
 
-  function pillButton(p, active, err, key, onclick, label, stop) {
+  // tint: the project's pill colour (project bar only; "All", coming-soon and sub-project pills have none).
+  function pillButton(p, active, err, key, onclick, label, stop, tint) {
     return h('button', {
-      class: 'pill' + (active ? ' is-active' : '') + (p.soon ? ' soon' : ''), type: 'button', tabindex: (active || stop) ? 0 : -1,
+      class: 'pill' + (active ? ' is-active' : '') + (p.soon ? ' soon' : '') + (tint ? ' tint tint-' + tint : ''), type: 'button', tabindex: (active || stop) ? 0 : -1,
       'aria-pressed': active ? 'true' : 'false', 'data-key': key, onclick: onclick,
       'aria-label': p.soon ? label + ', coming soon' : (err ? label : label + ', ' + p.n + ' need you' + (p.a ? ', ' + p.a + ' asked' : ''))
     }, [
@@ -1249,6 +1352,38 @@ a.btn { text-decoration: none; }
       ? h('div', { class: 'menu ctx-menu glass-strong', role: 'menu', 'aria-label': 'More actions', onkeydown: menuKeys }, menuItems(card, true)) : null;
     return h('div', { class: 'row-wrap' + (showSel ? ' is-selected' : '') }, [h('button', props, inner), more, ctx]);
   }
+  // Folder pills (added 2026-12-02): the folder's name above the first row of each same-folder group.
+  // Outside .row-wrap, so the selected-row highlight never covers it; screen readers skip it. Its colour is
+  // the project's "color" in projects.json (pillColor).
+  // Right-clicking the pill (added 2026-12-03) opens a menu with "New session in <folder>": the New session
+  // picker's link for that folder. The menu is keyed by the group's first row, so each pill has its own.
+  function folderPill(card, items) {
+    var pc = 'slate';
+    items.forEach(function (p) { if (p.id === card.project) pc = p.pc; });
+    var name = folderKey(card);
+    var f = folderOf(card, S.data && S.data.folders);
+    var menuName = 'fctx:' + card.sessionId, back = 'row:' + card.sessionId;
+    var pill = h('div', { class: 'fpill pc-' + pc, 'aria-hidden': 'true',
+                          oncontextmenu: f ? function (e) { openCtx(e, null, menuName, back, 'menu:new'); } : null },
+      [h('span', { class: 'fp-name', text: name })]);
+    var menu = f && S.menu === menuName ? h('div', { class: 'menu ctx-menu glass-strong', role: 'menu', 'aria-label': 'Folder actions', onkeydown: menuKeys }, [
+      h('a', { class: 'menu-item', role: 'menuitem', href: newLink(f.folder), 'data-key': 'menu:new', title: f.folder,
+               onclick: function () { startNew(name, back); } }, [icon('plus'), 'New session in ' + name])
+    ]) : null;
+    return h('div', { class: 'fpill-wrap' + (f ? ' has-menu' : '') }, [pill, menu]);
+  }
+  // Rows with their pills; with noPills (scheduled rows) only the gap that ends the group above is kept.
+  function rowsWithPills(cards, items, kind, sel, firstSid, prevKey, noPills) {
+    var marks = noPills ? pillMarks(cards.map(function () { return {}; }), prevKey || '') : pillMarks(cards, prevKey || '');
+    var out = [];
+    cards.forEach(function (c, i) {
+      if (marks[i] === 'pill') out.push(folderPill(c, items));
+      var r = row(c, items, kind, sel, firstSid);
+      if (marks[i] === 'gap') r.classList.add('after-group');
+      out.push(r);
+    });
+    return out;
+  }
   function hiddenRow(card, items, now) {
     var by = card.hiddenBy || {};
     var snoozed = by.kind === 'snooze' && num(by.until) !== null;
@@ -1322,20 +1457,21 @@ a.btn { text-decoration: none; }
           h('p', { text: 'Checked ' + since(now - (d.generatedAt || now)) })
         ]));
       }
-      v.needs.forEach(function (c) { body.push(row(c, items, 'main', sel, firstSid)); });
-      v.sched.forEach(function (c) { body.push(row(c, items, 'sched', sel, firstSid)); });
+      body.push.apply(body, rowsWithPills(v.needs, items, 'main', sel, firstSid));
+      var lastNeed = v.needs.length ? groupKey(v.needs[v.needs.length - 1]) : '';
+      body.push.apply(body, rowsWithPills(v.sched, items, 'sched', sel, firstSid, lastNeed, true));
       // Working: sessions running right now. Shown only when there are some; they don't need you yet.
       if (v.working.length) {
         body.push(secHeader('Working', v.working.length, 0));
-        v.working.forEach(function (c) { body.push(row(c, items, 'working', sel, firstSid)); });
+        body.push.apply(body, rowsWithPills(v.working, items, 'working', sel, firstSid));
       }
       body.push(archRow('Stale: archive or revive?', v.stale.length, S.expStale, 'archive', function () { S.expStale = !S.expStale; S.focusNext = 'arch:stale'; render(); }, 'arch:stale'));
-      if (S.expStale) v.stale.forEach(function (c) { body.push(row(c, items, 'stale', sel, firstSid)); });
+      if (S.expStale) body.push.apply(body, rowsWithPills(v.stale, items, 'stale', sel, firstSid));
       body.push(secHeader('Quieter', v.quiet.length, 0));
-      v.quiet.forEach(function (c) { body.push(row(c, items, 'quiet', sel, firstSid)); });
+      body.push.apply(body, rowsWithPills(v.quiet, items, 'quiet', sel, firstSid));
       // Caught up: finished sessions you've read in the last week, folded; click one to open it again.
       body.push(archRow('Caught up', v.caughtUp.length, S.expCaught, 'check', function () { S.expCaught = !S.expCaught; S.focusNext = 'arch:caught'; render(); }, 'arch:caught'));
-      if (S.expCaught) v.caughtUp.forEach(function (c) { body.push(row(c, items, 'quiet', sel, firstSid)); });
+      if (S.expCaught) body.push.apply(body, rowsWithPills(v.caughtUp, items, 'quiet', sel, firstSid));
       body.push(archRow('Hidden', v.hidden.length, S.expHidden, 'eyeoff', function () { S.expHidden = !S.expHidden; S.focusNext = 'arch:hidden'; render(); }, 'arch:hidden'));
       if (S.expHidden) v.hidden.forEach(function (c) { body.push(hiddenRow(c, items, now)); });
     }

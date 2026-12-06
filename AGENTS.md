@@ -148,9 +148,35 @@ The user's manual override for a session that only looks busy. Dismiss on a Work
 wins. Scanner (`build_status`) and page (`applyState`) share it; `tests/test_page_rule.py` checks it. A
 session that really runs moves `lastActivityAt` often, so it comes back on its next activity.
 
+## Folder pills (added 2026-12-02)
+
+When you change row order or how list sections render: a small pill with the folder name (`repo`, worktree
+suffix dropped: `folderKey`) sits above each group of same-folder rows. In Needs you (main rows), Working, Stale,
+Quieter and Caught up, `view()` moves same-folder rows together (`groupByFolder`): the group goes where its first
+row was, order inside kept, so `v.nav` (arrow keys) follows the screen. Scheduled and Hidden rows aren't grouped.
+A group is project + folder name (`groupKey`), so two projects' `website` folders stay apart. In Quieter, read
+(pinned) cards stay last, grouped among themselves (`groupQuiet`), to keep the Pinned rule. A row with no pill
+right after a group (a scheduled row, or no folder) gets a gap (`pillMarks` → `.after-group`).
+Pill colour (added 2026-12-02, the user's ask): each project's `"color"` in `projects.json`, one of `clay`,
+`lavender`, `teal`, `sand`, `rose`, `slate`, `sage` (`PILL_COLORS` / `pillColor`; anything else is slate). The
+scanner passes it through untouched. Tokens `--pc-<name>-bg/-ink` for light and dark sit next to `--av-*`: muted,
+away from the Asked/Stuck/Blocked hues, text 6.4:1 or more. To add a colour, add it in all three places (and to
+`PILL_COLORS` in `tools/snapshot.py`, which colours the design fixtures' projects in turn).
+The project bar's pills use the same colour (`pillButton`'s `tint`, `.pill.tint` / `.tint-<name>`): tinted when
+not selected, the colour's ink as fill when selected. "All", coming-soon and sub-project pills stay neutral.
+Page only: the scanner and `status.json` order are unchanged. Both functions sit in the Node-tested part of
+`index.html` (`tests/test_page_rule.py`). The pill is `aria-hidden`, outside `.row-wrap`. Design:
+`plans/folder-pills-design.md`. Snapshots: a third Working card (`internal-tools (worktree)`) shows a group of two.
+Right-clicking a pill (added 2026-12-03, the user's ask) opens a menu with **New session in <folder>**: the same
+`claude://code/new?folder=` link as the New session picker, placed like a row's right-click menu (`openCtx` /
+`placeCtx`; `S.menu` is `fctx:<first row's sessionId>`, so each pill has its own; Escape goes back to that row).
+The page finds the folder in `status.json` `"folders"` by the row's project and folder name (`folderOf`,
+Node-tested; most recently used wins a same-name tie); a folder the scanner didn't list (missing, temporary)
+gets no menu. A visible + button on the pill came first the same day and was removed at the user's ask.
+
 ## Pinned (added 2026-11-15)
 
-A pinned session keeps its place: same section, same order, with a pin in a ringed circle before its title
+A pinned session keeps its place: same section, same order (within its folder group: see Folder pills), with a pin in a ringed circle before its title
 (and "Pinned" in the session pane). It never gets its own section (the user's call, 2026-11-15). Once you've
 read it, when it would drop off the list, it stays at the end of Quieter with a grey "Read" badge until you
 unpin it. Pin / Unpin is the first item in the "More actions" menu; a pinned card's menu has only Unpin, a

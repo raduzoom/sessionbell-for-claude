@@ -119,6 +119,11 @@ WORKING = [
     {"sessionId": "local_example-91", "title": "TICKET-250 Made-up: holiday routing table", "state": "working",
      "project": "client-a", "subproject": "client-a/us", "repo": "client-a-bot", "needs": "",
      "lastActivityAgoMs": 900000, "startedAgoMs": 2400000, "link": "claude://claude.ai/epitaxy/local_example-91"},
+    # Folder pills (2026-12-02): a worktree of internal-tools, quieter than client-a-bot's card, so it sorts last
+    # and grouping pulls it up under the internal-tools pill.
+    {"sessionId": "local_example-92", "title": "Made-up: tidy the import screen", "state": "working",
+     "project": "tools", "subproject": None, "repo": "internal-tools (worktree)", "needs": "", "doing": "Renaming the import fields",
+     "lastActivityAgoMs": 1200000, "startedAgoMs": 2700000, "link": "claude://claude.ai/epitaxy/local_example-92"},
 ]
 WITH_WORKING = ("normal", "filtered", "busy", "late", "solid", "savefail", "pinned")
 # Pinned (added 2026-11-15): a pinned card stays in its own section with a small pin. The snapshot pins the
@@ -148,6 +153,17 @@ def with_pins(fixture):
         fixture["main"][0]["pinned"] = True
     fixture["quiet"] = list(fixture.get("quiet") or []) + [READ_PINNED]
     return fixture
+
+
+# Folder pill colours (2026-12-02): projects.json gives each project a "color"; the design fixtures have none,
+# so their projects take the palette in turn (the demo fixture sets its own).
+PILL_COLORS = ("clay", "lavender", "teal", "sand", "rose", "slate", "sage")
+
+
+def with_colors(fixture):
+    projects = [dict(p, color=p.get("color") or PILL_COLORS[i % len(PILL_COLORS)]) if isinstance(p, dict) else p
+                for i, p in enumerate(fixture.get("projects") or [])]
+    return dict(fixture, projects=projects)
 
 
 def with_folders(fixture):
@@ -198,7 +214,7 @@ def main():
             fixture = dict(fixture, working=WORKING, caughtUp=CAUGHT_UP)
         if state == "pinned":
             fixture = with_pins(fixture)
-        fixture = with_folders(fixture)
+        fixture = with_colors(with_folders(fixture))
         for theme in ("light", "dark"):
             path = os.path.join(OUT, "snapshot-%s-%s.html" % (state, theme))
             with open(path, "w", encoding="utf-8") as f:
@@ -240,7 +256,7 @@ def write_pwa(page):
     with open(os.path.join(root, "index.html"), "w", encoding="utf-8") as f:
         f.write(page)
     with open(os.path.join(FIXTURES, "status-fixture.json"), encoding="utf-8") as f:
-        fixture = with_folders(dict(json.load(f), working=WORKING, caughtUp=CAUGHT_UP))
+        fixture = with_colors(with_folders(dict(json.load(f), working=WORKING, caughtUp=CAUGHT_UP)))
     with open(os.path.join(root, "data", "status.json"), "w", encoding="utf-8") as f:
         json.dump(rebased(fixture, int(time.time() * 1000)), f, ensure_ascii=False)
     written.append(os.path.relpath(root, HERE) + "/ (index.html, pwa/, data/status.json: made-up)")

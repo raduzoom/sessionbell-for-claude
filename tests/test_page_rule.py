@@ -217,5 +217,67 @@ class PageRuleTests(unittest.TestCase):
         hid = [c["sessionId"] for c in (dict(s, state="read") for s in sessions) if scanner.hidden_by(c, dismissed, NOW)]
         self.assertEqual(hid, ["local_c1", "local_c3"])
 
+    # Folder pills (2026-12-02): same-folder rows in a section move together; worktrees join their folder.
+    def test_folder_key(self):
+        cases = ["gutenberg-writer", "gutenberg-writer (worktree)", "  my-blog  ", "", None, 42]
+        got = run_page("console.log(JSON.stringify(DATA.map(function (r) { return folderKey({repo: r}); })));", cases)
+        self.assertEqual(got, ["gutenberg-writer", "gutenberg-writer", "my-blog", "", "", ""])
+
+    def test_group_by_folder_moves_same_folder_rows_together(self):
+        repos = ["a", "b", "a (worktree)", "", "c", "b", "", "a"]
+        cards = [{"sessionId": "s%d" % i, "repo": r} for i, r in enumerate(repos)]
+        got = run_page("console.log(JSON.stringify(groupByFolder(DATA).map(function (c) { return c.sessionId; })));", cards)
+        self.assertEqual(got, ["s0", "s2", "s7", "s1", "s5", "s3", "s4", "s6"])
+
+    def test_group_by_folder_keeps_an_empty_list_and_its_input(self):
+        got = run_page("groupByFolder(DATA); console.log(JSON.stringify([groupByFolder([]), DATA]));",
+                       [{"sessionId": "x", "repo": "b"}, {"sessionId": "y", "repo": "a"}, {"sessionId": "z", "repo": "b"}])
+        self.assertEqual(got[0], [])
+        self.assertEqual([c["sessionId"] for c in got[1]], ["x", "y", "z"])
+
+    def test_group_by_folder_keeps_same_named_folders_of_two_projects_apart(self):
+        cards = [{"sessionId": "a1", "project": "client-a", "repo": "website"},
+                 {"sessionId": "b1", "project": "client-b", "repo": "website"},
+                 {"sessionId": "a2", "project": "client-a", "repo": "website (worktree)"}]
+        got = run_page("console.log(JSON.stringify(groupByFolder(DATA).map(function (c) { return c.sessionId; })));", cards)
+        self.assertEqual(got, ["a1", "a2", "b1"])
+
+    def test_group_quiet_keeps_read_cards_last(self):
+        # A pinned card you've read stays at the end of Quieter (Pinned, 2026-11-15), even beside its folder.
+        cards = [{"sessionId": "q1", "repo": "a", "state": "unread"}, {"sessionId": "q2", "repo": "b", "state": "review_ready"},
+                 {"sessionId": "q3", "repo": "a", "state": "unread"}, {"sessionId": "r1", "repo": "b", "state": "read"},
+                 {"sessionId": "r2", "repo": "c", "state": "read"}, {"sessionId": "r3", "repo": "b", "state": "read"}]
+        got = run_page("console.log(JSON.stringify(groupQuiet(DATA).map(function (c) { return c.sessionId; })));", cards)
+        self.assertEqual(got, ["q1", "q3", "q2", "r1", "r3", "r2"])
+
+    def test_pill_marks_end_a_group_before_a_row_without_a_folder(self):
+        cards = [{"repo": "a"}, {"repo": "a"}, {"repo": ""}, {"repo": ""}, {"repo": "b"}, {"repo": "c"}, {}]
+        got = run_page("console.log(JSON.stringify([pillMarks(DATA, ''), pillMarks([{}], groupKey({repo: 'a'})),"
+                       " pillMarks([{repo: 'a'}], groupKey({repo: 'a'}))]));", cards)
+        self.assertEqual(got[0], ["pill", "", "gap", "", "pill", "pill", "gap"])
+        self.assertEqual(got[1], ["gap"])
+        self.assertEqual(got[2], [""])
+
+    # The pill's + (2026-12-03): the folder from status.json "folders" with the row's project and folder name.
+    def test_folder_of_finds_the_group_folder(self):
+        folders = [{"folder": "/u/a/website", "name": "website", "project": "client-a"},
+                   {"folder": "/u/b/website", "name": "website", "project": "client-b"},
+                   {"folder": "/u/old/website", "name": "website", "project": "client-b"},
+                   {"folder": "/u/x/notes", "name": "notes", "project": None}]
+        cards = [{"project": "client-b", "repo": "website (worktree)"}, {"project": "client-a", "repo": "website"},
+                 {"repo": "notes"}, {"project": None, "repo": "notes"}, {"project": "client-c", "repo": "website"},
+                 {"project": "client-a", "repo": ""}, {"project": "client-a"}]
+        got = run_page("console.log(JSON.stringify(DATA.cards.map(function (c) { var f = folderOf(c, DATA.folders);"
+                       " return f ? f.folder : null; }).concat([folderOf({repo: 'notes'}, undefined)])));",
+                       {"cards": cards, "folders": folders})
+        self.assertEqual(got, ["/u/b/website", "/u/a/website", "/u/x/notes", "/u/x/notes", None, None, None, None])
+
+    def test_pill_color_takes_only_a_known_colour_from_projects_json(self):
+        projects = [{"color": "lavender"}, {"color": "clay"}, {"color": "Lavender"}, {"color": "red"}, {"color": 3},
+                    {"color": "__proto__"}, {"color": "constructor"}, {}, None]
+        got = run_page("console.log(JSON.stringify(DATA.map(pillColor)));", projects)
+        self.assertEqual(got, ["lavender", "clay", "slate", "slate", "slate", "slate", "slate", "slate", "slate"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,13 +5,13 @@
   "generatedAgoMs": 15000,
   "counts": {"main": 6, "asked": 3, "stale": 2, "quiet": 4, "hidden": 1, "scanned": 42},
   "projects": [
-    {"id": "shop", "name": "Pocket Shop", "children": [
+    {"id": "shop", "color": "teal", "name": "Pocket Shop", "children": [
       {"id": "shop/web", "name": "Web store"},
       {"id": "shop/ios", "name": "iOS app"}
     ]},
-    {"id": "notes", "name": "Notes App", "children": []},
-    {"id": "blog", "name": "Personal Blog", "children": []},
-    {"id": "other", "name": "Other", "children": []}
+    {"id": "notes", "color": "lavender", "name": "Notes App", "children": []},
+    {"id": "blog", "color": "rose", "name": "Personal Blog", "children": []},
+    {"id": "other", "color": "slate", "name": "Other", "children": []}
   ],
   "main": [
     {"sessionId": "local_demo-01", "title": "Add Apple Pay to checkout", "state": "asked", "project": "shop", "subproject": "shop/web", "repo": "pocket-shop-web", "needs": "Stripe test mode is set up. Should I add Google Pay in the same PR?", "lastActivityAgoMs": 240000, "waitingMs": 240000, "link": "claude://claude.ai/epitaxy/local_demo-01"},

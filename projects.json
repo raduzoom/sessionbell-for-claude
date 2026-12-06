@@ -1,11 +1,11 @@
 {
   "projects": [
-    {"id": "apps", "name": "Apps", "children": []},
-    {"id": "ai-video", "name": "AI video", "children": []},
-    {"id": "claude", "name": "Claude tools", "children": []},
-    {"id": "dev", "name": "Other dev projects", "children": []},
-    {"id": "personal", "name": "Personal", "children": []},
-    {"id": "other", "name": "Other", "children": []}
+    {"id": "apps", "color": "teal", "name": "Apps", "children": []},
+    {"id": "ai-video", "color": "lavender", "name": "AI video", "children": []},
+    {"id": "claude", "color": "clay", "name": "Claude tools", "children": []},
+    {"id": "dev", "color": "sand", "name": "Other dev projects", "children": []},
+    {"id": "personal", "color": "rose", "name": "Personal", "children": []},
+    {"id": "other", "color": "slate", "name": "Other", "children": []}
   ],
   "default": "other",
   "rules": [
