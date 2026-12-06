@@ -169,3 +169,4 @@ against the Python rule.
 | Date | Sub | Title (short) | +24 h up / comments | +7 d stars | Notes |
 |---|---|---|---|---|---|
 | 2026-11-17 | r/ClaudeAI | I kept missing which of my Claude Code sessions… | | | First try removed by the mod bot (rule 7 b/c); the repost with "How I built it with Claude" was removed by the one-post-per-hour flood bot. Third try an hour after the repost. [Link](https://www.reddit.com/r/ClaudeAI/comments/1xynmr4/) |
+| 2026-12-01 | r/ClaudeAI | I juggle 30 projects in the Claude desktop app… | | | Live about 16:15 (Romania). First comment with the repo link posted: [post](https://www.reddit.com/r/ClaudeAI/comments/1ya4avl/), [comment](https://www.reddit.com/r/ClaudeAI/comments/1ya4avl/comment/19tgwud83pisl/). Record +24 h (2 Dec ~16:15) and +7 d (8 Dec). r/ClaudeCode is next, Thu 3 Dec. |

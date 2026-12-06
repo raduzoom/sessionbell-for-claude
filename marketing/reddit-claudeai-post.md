@@ -10,7 +10,7 @@ Before posting:
 
 - [x] The local work is on GitHub (pushed 2026-11-23): `"replyEnabled": false`, MIT LICENSE, README
       installs from `https://github.com/raduzoom/sessionbell-for-claude.git` into `sessionbell-for-claude`.
-- [ ] Image 1 (your Claude sidebar) shows only made-up titles, or is blurred. Real titles never go public.
+- [x] Image 1 (your Claude sidebar) shows only made-up titles (the user confirmed 2026-11-23).
 
 ## Title
 
