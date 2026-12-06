@@ -213,6 +213,19 @@ folder" is `claude://code/new` with no folder. The app also reads `q=` (a first 
   (`with_folders` in `tools/snapshot.py`).
 - The click is a real link; the picker closes 50 ms later, because a link removed from the page doesn't open.
 
+## Finder Quick Action (added 2026-11-26)
+
+`tools/quick_action.py` writes `~/Library/Services/Open in Claude Code.workflow` (an Automator Run Shell Script
+service for Finder, built with plistlib) and runs `pbs -update`; `--remove` trashes it, `--dry-run <dir>`
+only writes it. Same `claude://code/new?folder=` link as the New session picker. Files map to their folder,
+duplicates drop, at most 5 sessions (`MAX_FOLDERS`), a second apart. Optional: not part of `install.sh`.
+
+- The Claude app installs its own `Claude - codeHere.workflow` ("New Claude Code Session Here"), but it only
+  takes the first folder and wasn't showing in the user's Quick Actions menu (found 2026-11-26). Ours is
+  separate and takes files too.
+- `tests/test_quick_action.py` runs the script with fake `open` and `sleep`: no test opens the app.
+- zsh gotcha: `typeset -U dirs` makes a scalar, so the array started with an empty entry; it's `typeset -aU`.
+
 ## Reply bar (added 2026-11-12)
 
 The session pane's footer is a reply box (Enter sends, Shift+Enter adds a line); Open session and a "More

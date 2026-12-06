@@ -94,6 +94,23 @@ Safari choose File → Add to Dock. Use `127.0.0.1`, not `localhost`.
 To remove it, run `./uninstall.sh`. It stops both agents and moves their files to the Trash. Your settings
 and `data/` stay where they are.
 
+## Start a session from Finder
+
+An optional Finder Quick Action: right-click a folder → Quick Actions → **Open in Claude Code**, and the
+Claude app opens a new Code session in that folder. A selected file opens its folder; several selected
+folders open one session each (up to 5). It doesn't need the server running.
+
+```bash
+/usr/bin/python3 -I tools/quick_action.py
+```
+
+It goes in `~/Library/Services`. If it isn't in the menu, turn it on in System Settings → General → Login
+Items & Extensions → Finder. To remove it:
+
+```bash
+/usr/bin/python3 -I tools/quick_action.py --remove
+```
+
 ## Group sessions by project
 
 Edit `projects.json` to name your projects and say which folders belong to each:
