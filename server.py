@@ -3,7 +3,8 @@
 
 Serves the page and data/status.json on http://127.0.0.1:8790 only, and stores Snooze, Dismiss and Pin in
 data/state.json (it is that file's only writer). Routes: GET /, GET /status.json, GET /state.json,
-GET /health, POST /state, POST /reply (types a reply into a listed Claude session, only when config.local.json or config.json has "replyEnabled": true:
+GET /widget.json (the Notification Center widget's short list), GET /health, POST /state,
+POST /widget/action (the widget's Snooze and Dismiss, only for a row that is still as it was shown), POST /reply (types a reply into a listed Claude session, only when config.local.json or config.json has "replyEnabled": true:
 see "Reply" below), and
 the installed app's fixed files from pwa/ (STATIC: manifest, service worker, icons). It serves real session titles and accepts writes, so every request goes through
 the guards in handoff §8: loopback only, a strict Host check (stops DNS rebinding), the page's own Origin and
@@ -17,6 +18,8 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
+import hmac
 import json
 import math
 import os
@@ -26,6 +29,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -53,6 +57,7 @@ MAX_BODY = 2048
 SESSION_ID = re.compile(r"local_[A-Za-z0-9_-]{1,80}")
 DAY_MS = 24 * 60 * 60_000
 SNOOZE_MAX_MS = 8 * 24 * 60 * 60 * 1000
+CAUGHT_UP_MS = 7 * 24 * 60 * 60 * 1000          # the same as scanner.CAUGHT_UP_MS
 DISMISS_KEEP_MS = 90 * 24 * 60 * 60 * 1000
 MAX_ENTRIES = 1000
 MAX_PINS = 200                          # pins never end by themselves; keep the newest this many
@@ -243,6 +248,319 @@ def write_state(state, path):
         if os.path.exists(tmp):
             os.unlink(tmp)                 # our own temp file only
         raise
+
+
+# The Notification Center widget --------------------------------------------------------------
+# A read-only view of the page's All-projects "Needs you" list (added 2026-12-13). Unlike the page's readers
+# above, these refuse anything doubtful: the widget says "unavailable", never a wrong count or a calm zero.
+
+LATE_AFTER_MS = 3 * 60_000
+WIDGET_ROWS = 5
+TITLE_CHARS = 160                       # one broken title mustn't break decoding for every session
+LOOKALIKE_CHARS = 24                    # titles this alike can't be told apart; the Swift side cuts the same way
+WIDGET_ACTIONS = ("snooze", "dismiss") # all the widget may write: never pin, unpin, restore or a reply
+WIDGET_SNOOZE_MS = 60 * 60 * 1000
+WIDGET_TOKEN = re.compile(r"[0-9a-f]{64}")
+CONTROL_RUNS = re.compile(r"[\s\x00-\x1f\x7f-\x9f]+")
+NEEDS_YOU = ("asked", "stuck", "blocked")
+STATE_RANK = {"asked": 0, "stuck": 1, "blocked": 2, "working": 5}
+FINISHED = ("review_ready", "unread", "read")          # Quieter and Caught up
+WIDGET_LISTS = ("main", "scheduled", "working", "quiet", "caughtUp")     # stale cards are never shown
+WIDGET_FINISHED_ROWS = 3
+_MISSING = object()
+
+
+class WidgetError(Exception):
+    """A short, safe code for the widget, and the HTTP status that goes with it."""
+
+    def __init__(self, code, http_status):
+        super().__init__(code)
+        self.code = code
+        self.http_status = http_status
+
+
+def _unavailable():
+    return WidgetError("unavailable", 503)
+
+
+def _strict_json(path):
+    """The JSON value in path, or _MISSING when there is no such file."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return _MISSING
+    except (OSError, ValueError, RecursionError):
+        raise _unavailable()
+
+
+def _past_time(value, now):
+    # NaN fails both comparisons; infinity and future times fail the second.
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= now
+
+
+def _widget_card(card, section, now):
+    """Whether card is what the scanner writes in that section."""
+    if not isinstance(card, dict):
+        return False
+    sid = card.get("sessionId")
+    if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
+        return False
+    if section not in WIDGET_LISTS:
+        return True
+    states = {"working": ("working",), "quiet": FINISHED, "caughtUp": FINISHED}.get(section, NEEDS_YOU)
+    return (isinstance(card.get("title"), str) and card.get("state") in states
+            and _past_time(card.get("lastActivityAt"), now)
+            and all(isinstance(card.get(key), (str, type(None))) for key in ("project", "repo", "needs")))
+
+
+def _check_status(data, now):
+    """Raise unless data is a healthy, recent scan whose counts agree with its lists."""
+    if not (isinstance(data, dict) and _expected_shape(data) and data.get("error") is None
+            and _past_time(data.get("generatedAt"), now)):
+        raise _unavailable()
+    if now - data["generatedAt"] > LATE_AFTER_MS:
+        raise WidgetError("late", 503)
+    counts = data["counts"]
+    if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in counts.values()):
+        raise _unavailable()
+    # "working" was added later: a status without the list has no working count either.
+    working = counts.get("working") if "working" in data else counts.get("working", 0)
+    if (counts.get("main") != len(data["main"]) + len(data["scheduled"]) or counts.get("hidden") != len(data["hidden"])
+            or working != len(data.get("working", []))):
+        raise _unavailable()
+    cards = [(c, key) for key in WIDGET_LISTS for c in data.get(key, [])]
+    for c in data["hidden"]:
+        section = c.get("section") if isinstance(c, dict) else None
+        if section not in ("main", "scheduled", "stale", "quiet", "working", "caughtUp"):
+            raise _unavailable()
+        cards.append((c, section))
+    if not all(_widget_card(c, section, now) for c, section in cards):
+        raise _unavailable()
+    if len({c["sessionId"] for c, _ in cards}) != len(cards):
+        raise _unavailable()
+
+
+def _check_state(data):
+    """state.json as the widget trusts it: every part of it readable, or nothing."""
+    if not isinstance(data, dict) or data.get("version") != 1:
+        raise _unavailable()
+    hidden, pinned = data.get("hidden"), data.get("pinned", {})       # pins were added later
+    if not (isinstance(hidden, dict) and isinstance(pinned, dict)):
+        raise _unavailable()
+    try:
+        good = (all(SESSION_ID.fullmatch(sid) and _valid_entry(e) for sid, e in hidden.items())
+                and all(SESSION_ID.fullmatch(sid) and isinstance(e, dict) and _number(e.get("at", 0))
+                        for sid, e in pinned.items()))
+    except OverflowError:                                              # a number too big to be a time
+        good = False
+    if not good:
+        raise _unavailable()
+    return {"version": 1, "hidden": {sid: dict(e, at=e.get("at", 0)) for sid, e in hidden.items()},
+            "pinned": {sid: {"at": e.get("at", 0)} for sid, e in pinned.items()}}
+
+
+def widget_inputs(root, now):
+    """The status and state the widget works from, both checked. No state file yet is a normal empty state."""
+    status = _strict_json(status_path(root))
+    if status is _MISSING:
+        raise _unavailable()
+    _check_status(status, now)
+    state = _strict_json(state_path(root))
+    if state is _MISSING:
+        return status, {"version": 1, "hidden": {}, "pinned": {}}
+    return status, _check_state(state)
+
+
+def _hidden_now(card, hidden, now):
+    """The same rule as scanner.hidden_by and the page's hiddenBy."""
+    entry = hidden.get(card["sessionId"])
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("kind") == "snooze":
+        return _number(entry.get("until")) and now < entry["until"] <= now + SNOOZE_MAX_MS
+    if entry.get("kind") == "dismiss":
+        return _number(entry.get("lastActivityAt")) and card["lastActivityAt"] <= entry["lastActivityAt"]
+    return False
+
+
+def _folder_name(repo):
+    """A card's folder, worktrees joined to their folder; "" when unknown (the page's folderKey)."""
+    return re.sub(r"\s*\(worktree\)\s*$", "", repo).strip() if isinstance(repo, str) else ""
+
+
+def _group_by_folder(cards):
+    """The page's groupByFolder: rows of one project and folder move up to where the first of them is."""
+    groups = {}
+    for number, card in enumerate(cards):
+        name = _folder_name(card.get("repo"))
+        groups.setdefault((card.get("project") or "", name) if name else number, []).append(card)
+    return [card for group in groups.values() for card in group]
+
+
+def widget_visible(status, state, now):
+    """(cards, working): widget_lists' "Needs you" cards, and how many sessions the page shows as working."""
+    cards, working, _ = widget_lists(status, state, now)
+    return cards, len(working)
+
+
+def widget_lists(status, state, now):
+    """(cards, working, finished): the page's All-projects "Needs you" and "Working" lists with the saved choices
+    applied, in the page's order, and Quieter with Caught up as one list, pinned first, then newest first. Each card carries its
+    section and pin."""
+    entries = [(c, key) for key in ("main", "scheduled") for c in status[key]]
+    entries += [(c, c.get("section")) for c in status["hidden"]]       # Show again brings these back
+    entries += [(c, key) for key in ("working", "quiet", "caughtUp") for c in status.get(key, [])]
+    pins, hidden = state.get("pinned") or {}, state.get("hidden") or {}
+    lists = {key: [] for key in WIDGET_LISTS}
+    for card, section in entries:
+        if section not in lists:
+            continue
+        pinned = isinstance(pins.get(card["sessionId"]), dict)
+        if not pinned and card["state"] == "read" and now - card["lastActivityAt"] > CAUGHT_UP_MS:
+            continue                                    # the page drops it from Caught up after a week
+        if pinned or not _hidden_now(card, hidden, now):
+            lists[section].append(dict(card, section=section, pinned=pinned))
+    for cards in lists.values():
+        cards.sort(key=lambda c: (STATE_RANK.get(c["state"], 0), -c["lastActivityAt"]))
+    finished = sorted(lists["quiet"] + lists["caughtUp"], key=lambda c: (not c["pinned"], -c["lastActivityAt"]))
+    return _group_by_folder(lists["main"]) + lists["scheduled"], _group_by_folder(lists["working"]), finished
+
+
+def _one_line(text, limit):
+    """Text safe to show on one line: NFC, no lone surrogates, no control characters or runs of space."""
+    text = "".join("\ufffd" if "\ud800" <= ch <= "\udfff" else ch for ch in text)
+    return CONTROL_RUNS.sub(" ", unicodedata.normalize("NFC", text)).strip()[:limit].rstrip()
+
+
+def _visible(text):
+    """text as it looks: without format characters (zero-width spaces, soft hyphens, direction marks)."""
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+
+
+def _folder_label(repo):
+    """A short folder name to tell two like titles apart, or None. Never a path."""
+    name = _folder_name(repo)
+    if not name or "/" in name or "\\" in name or name.startswith("~") or name in (".", ".."):
+        return None
+    return _one_line(name, LOOKALIKE_CHARS) or None
+
+
+def widget_token(key, revision, card):
+    """What the widget hands back to name this exact card. It changes with anything you could have seen change,
+    and with every saved choice, so an old click can't land on something newer."""
+    seen = [revision, card["sessionId"], card["lastActivityAt"], card["state"], card["title"], card.get("needs"),
+            card["section"], card.get("project"), card.get("repo"), bool(card.get("pinned"))]
+    text = json.dumps(seen, ensure_ascii=True, separators=(",", ":"))
+    return hmac.new(key, text.encode("ascii"), hashlib.sha256).hexdigest()
+
+
+def widget_open_id(session_id):
+    """What a title link carries. It only names a session to open, so no save and no restart may change it, or
+    every link would die until the widget reloads. It is never accepted for an action."""
+    return hashlib.sha256(("open:" + session_id).encode("ascii")).hexdigest()
+
+
+def _alike(text):
+    """What looks alike, not what's stored alike: invisible characters don't tell two rows apart."""
+    return " ".join(_visible(text).split())[:LOOKALIKE_CHARS].casefold()
+
+
+def _widget_title(card):
+    title = _one_line(card["title"], TITLE_CHARS)
+    return title if _visible(title).strip() else "Untitled session"
+
+
+def widget_plain_rows(cards, places):
+    """Working or finished sessions for the places left free: a title to open, nothing to act on."""
+    return [{"openId": widget_open_id(c["sessionId"]), "sessionId": c["sessionId"], "title": _widget_title(c),
+             "pinned": c["pinned"]}
+            for c in cards[:max(0, places)]]
+
+
+def widget_rows(httpd, cards):
+    """The first rows of widget_visible's cards, with nothing the widget doesn't show."""
+    shown = cards[:WIDGET_ROWS]
+    titles = [_widget_title(c) for c in shown]
+    starts = [_alike(t) for t in titles]
+    rows = []
+    for card, title, start in zip(shown, titles, starts):
+        row = {"token": widget_token(httpd.widget_key, httpd.widget_revision, card), "sessionId": card["sessionId"],
+               "openId": widget_open_id(card["sessionId"]),
+               "title": title, "state": card["state"], "lastActivityAt": card["lastActivityAt"],
+               "pinned": card["pinned"]}
+        label = _folder_label(card.get("repo")) if starts.count(start) > 1 else None
+        if label:
+            row["folder"] = label
+        rows.append(row)
+    return rows
+
+
+def widget_summary(httpd, now):
+    """The body of GET /widget.json. Call it holding state_lock, so no save lands in the middle."""
+    status, state = widget_inputs(httpd.root, now)
+    cards, working, finished = widget_lists(status, state, now)
+    rows = widget_rows(httpd, cards)
+    busy = widget_plain_rows(working, WIDGET_ROWS - len(rows))
+    done = widget_plain_rows(finished, min(WIDGET_FINISHED_ROWS, WIDGET_ROWS - len(rows) - len(busy)))
+    return {"schema": 1, "generatedAt": int(status["generatedAt"]), "total": len(cards), "working": len(working),
+            "rows": rows, "workingRows": busy, "finishedRows": done}
+
+
+def save_choices(httpd, state, now):
+    """The one way a choice is saved; call it holding state_lock. Older widget tokens stop working."""
+    state = prune(state, now)
+    write_state(state, state_path(httpd.root))
+    httpd.widget_revision += 1
+    return state
+
+
+def _told_apart(row, rows):
+    """Whether row's title, or else its folder, sets it apart from the others."""
+    twins = [r for r in rows if _alike(r["title"]) == _alike(row["title"])]
+    if len(twins) == 1:
+        return True
+    folders = [_alike(r["folder"]) if "folder" in r else None for r in twins]
+    return None not in folders and folders.count(_alike(row["folder"])) == 1
+
+
+def _widget_request(body):
+    """body if it is exactly one of the widget's two actions, else a 400."""
+    if not (isinstance(body, dict) and set(body) == {"action", "token"}
+            and isinstance(body["action"], str) and body["action"] in WIDGET_ACTIONS
+            and isinstance(body["token"], str) and WIDGET_TOKEN.fullmatch(body["token"])):
+        raise WidgetError("bad request", 400)
+    return body
+
+
+def widget_action(httpd, body):
+    """Snooze or dismiss the row a token names, if that row is still exactly what was shown. Takes state_lock:
+    the check and the save are one step, so of two clicks on one row only the first is saved."""
+    body = _widget_request(body)
+    with httpd.state_lock:
+        now = _now()
+        status, state = widget_inputs(httpd.root, now)
+        cards, _ = widget_visible(status, state, now)
+        rows = widget_rows(httpd, cards)
+        found = [(row, card) for row, card in zip(rows, cards)
+                 if hmac.compare_digest(row["token"], body["token"])]
+        if len(found) != 1 or found[0][1]["pinned"] or not _told_apart(found[0][0], rows):
+            raise WidgetError("changed", 409)
+        card = found[0][1]
+        choice = {"sessionId": card["sessionId"], "action": body["action"]}
+        if body["action"] == "snooze":
+            choice["until"] = now + WIDGET_SNOOZE_MS
+        else:
+            choice["lastActivityAt"] = card["lastActivityAt"]          # exactly: the hide rule compares it
+        save_choices(httpd, apply_action(state, choice, now), now)
+    return {"ok": True}
+
+
+def _no_repeats(pairs):
+    """A JSON object's members, refusing one that says anything twice."""
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("a repeated member")
+    return dict(pairs)
 
 
 # Reply: type a message into a Claude session ------------------------------------------------
@@ -526,11 +844,21 @@ class Handler(BaseHTTPRequestHandler):
     sys_version = ""
     timeout = 10                     # a client that stops sending mid-body frees its thread (review finding)
 
+    def _about_widget(self):
+        return "widget" in getattr(self, "requestline", "").lower()
+
     # Quiet logs: the page polls every few seconds, so routine 2xx answers aren't logged.
     def log_request(self, code="-", size="-"):
         if str(code).startswith("2"):
             return
+        if self._about_widget():        # a widget address may hold anything: keep only the status code
+            return BaseHTTPRequestHandler.log_message(self, "widget request, %s", getattr(code, "value", code))
         super().log_request(code, size)
+
+    def log_message(self, format, *args):
+        if self._about_widget():
+            format, args = "widget request", ()
+        super().log_message(format, *args)
 
     def _send(self, code, body, content_type):
         self.send_response(code)
@@ -550,8 +878,29 @@ class Handler(BaseHTTPRequestHandler):
     def _text(self, code, message):
         self._send(code, (message + "\n").encode("utf-8"), "text/plain; charset=utf-8")
 
-    def _json(self, data):
-        self._send(200, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+    def _json(self, data, code=200):
+        self._send(code, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+    def _widget(self):
+        with self.server.state_lock:
+            try:
+                body, code = widget_summary(self.server, _now()), 200
+            except WidgetError as e:
+                body, code = {"error": e.code}, e.http_status
+            except Exception as e:      # never a raw error, and nothing from the data in the log
+                sys.stderr.write("widget summary failed: %s\n" % type(e).__name__)
+                body, code = {"error": "unavailable"}, 503
+        self._json(body, code)
+
+    def _widget_action(self, body):
+        try:
+            data, code = widget_action(self.server, body), 200
+        except WidgetError as e:
+            data, code = {"error": e.code}, e.http_status
+        except Exception as e:      # a failed save is never a success, and nothing from the data is logged
+            sys.stderr.write("widget action failed: %s\n" % type(e).__name__)
+            data, code = {"error": "unavailable"}, 503
+        self._json(data, code)
 
     def _host_ok(self):
         port = self.server.server_address[1]
@@ -583,6 +932,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(read_state(state_path(root)))
         if path == "/config.json":
             return self._json(read_config(root))
+        if path == "/widget.json":
+            return self._widget()
         if path == "/health":
             return self._json({"ok": True})
         return self._text(404, "Not found")
@@ -610,7 +961,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self._text(403, "Forbidden")
         route = urlsplit(self.path).path
-        if route not in ("/state", "/reply"):
+        if route not in ("/state", "/reply", "/widget/action"):
             return self._text(404, "Not found")
         # Only the page itself may write: same origin as the Host it came through.
         if self.headers.get("Origin") != "http://" + self.headers.get("Host"):
@@ -631,12 +982,17 @@ class Handler(BaseHTTPRequestHandler):
         if size > (MAX_REPLY_BODY if route == "/reply" else MAX_BODY):
             return self._text(413, "Body too large")
         raw = self.rfile.read(size)
+        widget = route == "/widget/action"
+        if widget and "?" in self.path:                  # nothing about a write ever comes from the address
+            return self._json({"error": "bad request"}, 400)
         try:
-            body = json.loads(raw.decode("utf-8"))
+            body = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_repeats if widget else None)
         except (ValueError, UnicodeDecodeError, RecursionError):   # deep nesting raises on Python 3.9
             return self._text(400, "The body must be JSON")
         if route == "/reply":
             return self._reply(body)
+        if widget:
+            return self._widget_action(body)
         path = state_path(self.server.root)
         with self.server.state_lock:          # the server is the only writer; one lock is enough
             now = _now()
@@ -644,8 +1000,7 @@ class Handler(BaseHTTPRequestHandler):
                 state = apply_action(read_state(path), body, now)
             except ValueError as e:
                 return self._text(400, str(e))
-            state = prune(state, now)
-            write_state(state, path)
+            state = save_choices(self.server, state, now)
         return self._json(state)
 
     def _reply(self, body):
@@ -693,6 +1048,8 @@ def make_server(root, port):
     httpd.daemon_threads = True
     httpd.root = root
     httpd.state_lock = threading.Lock()
+    httpd.widget_key = os.urandom(32)           # a restart makes every widget token stale
+    httpd.widget_revision = 0
     httpd.reply_lock = threading.Lock()
     httpd.reply_sender = type_into_claude     # tests replace it: no test ever types into the app
     return httpd

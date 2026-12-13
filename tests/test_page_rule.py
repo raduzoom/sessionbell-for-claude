@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ import unittest
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 import scanner  # noqa: E402
+import server  # noqa: E402
 
 NODE = shutil.which("node") or ("/usr/local/bin/node" if os.path.exists("/usr/local/bin/node") else None)
 NOW = 1794500000000
@@ -57,6 +59,62 @@ CASES = [
     ("not an entry", NOW - H),
     (None, NOW - H),
 ]
+
+
+def widget_status(main=(), scheduled=(), working=(), hidden=(), quiet=(), caught=()):
+    return {"schema": 1, "generatedAt": NOW, "error": None, "main": list(main), "scheduled": list(scheduled),
+            "stale": [], "quiet": list(quiet), "working": list(working), "hidden": list(hidden),
+            "caughtUp": list(caught)}
+
+
+def widget_cases():
+    """(status, state) pairs: small fixed sizes, then 300 random ones with tied times, worktrees, the same folder
+    name in two projects, hidden cards to restore, pins, and live and ended hide entries."""
+    def made(n):
+        return widget_status(main=[dict(card("local_n%d" % i, NOW - H - i), project="p", repo="r%d" % i)
+                                   for i in range(n)])
+    cases = [(made(n), {"version": 1, "hidden": {}, "pinned": {}}) for n in (0, 1, 5, 6, 9)]
+    rng = random.Random(20261213)
+    repos = ["web", "web (worktree)", "api", "docs", "", None]
+    for case in range(300):
+        lists = {"main": [], "scheduled": [], "working": [], "hidden": [], "quiet": [], "caught": []}
+        hidden, pinned = {}, {}
+        for i in range(rng.randrange(0, 12)):
+            sid = "local_%d_%d" % (case, i)
+            section = rng.choice(["main"] * 6 + ["scheduled"] * 2 + ["working"] * 2)
+            state_name = "working" if section == "working" else rng.choice(["asked", "stuck", "blocked"])
+            last = NOW - rng.choice([1, 2, 3]) * H                                  # ties on purpose
+            c = dict(card(sid, last, state_name), project=rng.choice(["one", "two", None]), repo=rng.choice(repos))
+            if rng.random() < 0.3:
+                where = rng.choice([section, section, "stale"])       # quiet holds only finished ones
+                lists["hidden"].append(dict(c, section=where, hiddenBy={"kind": "dismiss"}))
+            else:
+                lists[section].append(c)
+            entry = rng.choice([None, None, None, {"kind": "snooze", "until": NOW + H},
+                                {"kind": "snooze", "until": NOW - 1}, {"kind": "dismiss", "lastActivityAt": last},
+                                {"kind": "dismiss", "lastActivityAt": last - 1}])
+            if entry:
+                hidden[sid] = entry
+            if rng.random() < 0.1:
+                pinned[sid] = {"at": NOW}
+        # Finished sessions, with their own times: the page and the widget must agree on their order too.
+        for i in range(rng.randrange(0, 6)):
+            sid = "local_f%d_%d" % (case, i)
+            where = rng.choice(["quiet", "caught"])
+            last = NOW - rng.choice([1, 2, 3, 200]) * H - i                        # 200 h: over a week
+            c = dict(card(sid, last, "read" if where == "caught" else rng.choice(["review_ready", "unread"])),
+                     project="one", repo=rng.choice(repos))
+            if rng.random() < 0.3:
+                section = "caughtUp" if where == "caught" else "quiet"
+                lists["hidden"].append(dict(c, section=section, hiddenBy={"kind": "dismiss"}))
+            else:
+                lists[where].append(c)
+            if rng.random() < 0.3:
+                hidden[sid] = {"kind": "dismiss", "lastActivityAt": last - rng.choice([0, 1])}
+            if rng.random() < 0.1:
+                pinned[sid] = {"at": NOW}
+        cases.append((widget_status(**lists), {"version": 1, "hidden": hidden, "pinned": pinned}))
+    return cases
 
 
 @unittest.skipUnless(NODE, "node isn't installed")
@@ -277,6 +335,44 @@ class PageRuleTests(unittest.TestCase):
                     {"color": "__proto__"}, {"color": "constructor"}, {}, None]
         got = run_page("console.log(JSON.stringify(DATA.map(pillColor)));", projects)
         self.assertEqual(got, ["lavender", "clay", "slate", "slate", "slate", "slate", "slate", "slate", "slate"])
+
+    def test_widget_week_matches_the_scanner(self):
+        self.assertEqual(server.CAUGHT_UP_MS, scanner.CAUGHT_UP_MS)
+
+    def test_widget_matches_page(self):
+        """The server's widget list is the page's All-projects "Needs you" list: same ids, order and counts."""
+        statuses, states = zip(*widget_cases())
+        js = ("Date.now = function () { return %d; };"
+              "console.log(JSON.stringify(DATA.statuses.map(function (d, i) {"
+              " var out = applyState(d, DATA.states[i]);"
+              " var all = groupByFolder(out.main).concat(out.scheduled).map(function (c) { return c.sessionId; });"
+              " var busy = groupByFolder(out.working).map(function (c) { return c.sessionId; });"
+              " var done = out.quiet.concat(out.caughtUp).sort(function (a, b) { return (!!b.pinned - !!a.pinned) || b.lastActivityAt - a.lastActivityAt; })"
+              " .map(function (c) { return c.sessionId; });"
+              " return [all.slice(0, 5), all, out.working.length, busy, done]; })));" % NOW)
+        pages = run_page(js, {"statuses": statuses, "states": states})
+        for number, (status, state, page) in enumerate(zip(statuses, states, pages)):
+            cards, working = server.widget_visible(status, state, NOW)
+            got = [c["sessionId"] for c in cards]
+            with self.subTest(case=number):
+                self.assertEqual((got[:5], len(got), working), (page[0], len(page[1]), page[2]))
+                self.assertEqual(got, page[1])
+                lists = server.widget_lists(status, state, NOW)
+                self.assertEqual([c["sessionId"] for c in lists[1]], page[3])
+                self.assertEqual([c["sessionId"] for c in lists[2]], page[4])
+        sizes = {len(page[1]) for page in pages}
+        self.assertTrue({0, 1, 5}.issubset(sizes) and max(sizes) > 6, sizes)
+
+    def test_widget_hide_and_pin_rules_match_the_scanner(self):
+        for i, (entry, last) in enumerate(CASES):
+            c = card("local_r%d" % i, last)
+            st = {"version": 1, "hidden": {} if entry is None else {c["sessionId"]: entry}, "pinned": {}}
+            shown, _ = server.widget_visible(widget_status(main=[c]), st, NOW)
+            self.assertEqual(not shown, scanner.hidden_by(c, st, NOW) is not None, (entry, last))
+        for pinned in ({"local_a": {"at": 1}}, {"local_a": True}, {"local_b": {}}, {}):
+            st = {"version": 1, "hidden": {"local_a": {"kind": "snooze", "until": NOW + H}}, "pinned": pinned}
+            shown, _ = server.widget_visible(widget_status(main=[card("local_a", NOW - H)]), st, NOW)
+            self.assertEqual([c["pinned"] for c in shown], [True] if "local_a" in scanner.pinned_ids(st) else [])
 
 
 if __name__ == "__main__":

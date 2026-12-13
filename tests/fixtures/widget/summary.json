@@ -1,0 +1,55 @@
+{
+ "schema": 1,
+ "generatedAt": 1794500000000,
+ "total": 6,
+ "working": 2,
+ "rows": [
+  {
+   "token": "4bbcdb9564b7d44ce536eccd0db963795af2433d873c1029d957e8986e9e207d",
+   "openId": "c2fa97ff3b6c960769d324bd841c3376d0a4355145e40f2e6933911bfd6c516d",
+   "sessionId": "local_a",
+   "title": "Website redesign",
+   "state": "asked",
+   "lastActivityAt": 1794499520000,
+   "pinned": false
+  },
+  {
+   "token": "3d4b1a2aa4436103131c92d9448e0d034795b5fb2d4169ab838ef9a00ea6e732",
+   "openId": "0ccec6d0ecce9b091442bc3f279336010ec49d9423d1934278558c66be54398f",
+   "sessionId": "local_b",
+   "title": "Weekly digest",
+   "state": "asked",
+   "lastActivityAt": 1794498500000,
+   "pinned": false
+  },
+  {
+   "token": "2727ab8b6ad338d8a75782af4e196dd7d76755c80d25ce62fb83236ca85f70e2",
+   "openId": "59544b06c18adef0b19902ed972ef2401872a5a1da31f152eb79d24d37d996b5",
+   "sessionId": "local_c",
+   "title": "Database migration",
+   "state": "stuck",
+   "lastActivityAt": 1794497480000,
+   "pinned": false
+  },
+  {
+   "token": "ebda1d08570092eb83d80f22875c1c48e0bb0121230b4c202ea15e077c3edb1a",
+   "openId": "1310fba0974c80c76be93bd8a202f0e767762922ec9e728ec287b7c4a6e22e55",
+   "sessionId": "local_d",
+   "title": "Export pipeline",
+   "state": "blocked",
+   "lastActivityAt": 1794496400000,
+   "pinned": false
+  },
+  {
+   "token": "eeaf858c900e54ccbafb142bf537dde06b865778ba0c77d42d0f26962b16ebb1",
+   "openId": "3a2763039c42e878bae7e0bc48be78f268b1ad575d848d3f5148f4315cf2c1e3",
+   "sessionId": "local_e",
+   "title": "Checkout polish",
+   "state": "blocked",
+   "lastActivityAt": 1794489200000,
+   "pinned": false
+  }
+ ],
+ "workingRows": [],
+ "finishedRows": []
+}

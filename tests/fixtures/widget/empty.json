@@ -1,0 +1,43 @@
+{
+ "now": 1794500000000,
+ "status": {
+  "schema": 1,
+  "generatedAt": 1794500000000,
+  "error": null,
+  "projects": [
+   {
+    "id": "acme",
+    "name": "Acme",
+    "color": "teal"
+   },
+   {
+    "id": "globex",
+    "name": "Globex",
+    "color": "lavender"
+   }
+  ],
+  "main": [],
+  "scheduled": [],
+  "stale": [],
+  "quiet": [],
+  "working": [],
+  "hidden": [],
+  "caughtUp": [],
+  "counts": {
+   "main": 0,
+   "asked": 0,
+   "working": 0,
+   "pinned": 0,
+   "stale": 0,
+   "quiet": 0,
+   "hidden": 0,
+   "caughtUp": 0,
+   "scanned": 0
+  }
+ },
+ "state": {
+  "version": 1,
+  "hidden": {},
+  "pinned": {}
+ }
+}

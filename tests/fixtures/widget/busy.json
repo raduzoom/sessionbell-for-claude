@@ -1,0 +1,165 @@
+{
+ "now": 1794500000000,
+ "status": {
+  "schema": 1,
+  "generatedAt": 1794500000000,
+  "error": null,
+  "projects": [
+   {
+    "id": "acme",
+    "name": "Acme",
+    "color": "teal"
+   },
+   {
+    "id": "globex",
+    "name": "Globex",
+    "color": "lavender"
+   }
+  ],
+  "main": [
+   {
+    "sessionId": "local_a",
+    "title": "Website redesign",
+    "state": "asked",
+    "project": "acme",
+    "subproject": null,
+    "repo": "website",
+    "needs": "Made-up question for Website redesign",
+    "lastActivityAt": 1794499520000,
+    "waitingMs": 480000,
+    "link": "claude://claude.ai/epitaxy/local_a"
+   },
+   {
+    "sessionId": "local_b",
+    "title": "Weekly digest",
+    "state": "asked",
+    "project": "acme",
+    "subproject": null,
+    "repo": "digest",
+    "needs": "Made-up question for Weekly digest",
+    "lastActivityAt": 1794498500000,
+    "waitingMs": 1500000,
+    "link": "claude://claude.ai/epitaxy/local_b"
+   },
+   {
+    "sessionId": "local_c",
+    "title": "Database migration",
+    "state": "stuck",
+    "project": "globex",
+    "subproject": null,
+    "repo": "database",
+    "needs": "",
+    "lastActivityAt": 1794497480000,
+    "waitingMs": 2520000,
+    "link": "claude://claude.ai/epitaxy/local_c"
+   },
+   {
+    "sessionId": "local_d",
+    "title": "Export pipeline",
+    "state": "blocked",
+    "project": "globex",
+    "subproject": null,
+    "repo": "exports",
+    "needs": "Made-up question for Export pipeline",
+    "lastActivityAt": 1794496400000,
+    "waitingMs": 3600000,
+    "link": "claude://claude.ai/epitaxy/local_d"
+   },
+   {
+    "sessionId": "local_e",
+    "title": "Checkout polish",
+    "state": "blocked",
+    "project": "acme",
+    "subproject": null,
+    "repo": "checkout",
+    "needs": "Made-up question for Checkout polish",
+    "lastActivityAt": 1794489200000,
+    "waitingMs": 10800000,
+    "link": "claude://claude.ai/epitaxy/local_e"
+   }
+  ],
+  "scheduled": [
+   {
+    "sessionId": "local_f",
+    "title": "Nightly link check",
+    "state": "asked",
+    "project": "globex",
+    "subproject": null,
+    "repo": "link-check",
+    "needs": "Made-up question for Nightly link check",
+    "lastActivityAt": 1794482000000,
+    "waitingMs": 18000000,
+    "link": "claude://claude.ai/epitaxy/local_f"
+   }
+  ],
+  "stale": [],
+  "quiet": [],
+  "working": [
+   {
+    "sessionId": "local_w1",
+    "title": "Search index rebuild",
+    "state": "working",
+    "project": "acme",
+    "subproject": null,
+    "repo": "search",
+    "needs": "",
+    "lastActivityAt": 1794499940000,
+    "waitingMs": 60000,
+    "link": "claude://claude.ai/epitaxy/local_w1"
+   },
+   {
+    "sessionId": "local_w2",
+    "title": "Onboarding copy",
+    "state": "working",
+    "project": "globex",
+    "subproject": null,
+    "repo": "onboarding",
+    "needs": "",
+    "lastActivityAt": 1794499700000,
+    "waitingMs": 300000,
+    "link": "claude://claude.ai/epitaxy/local_w2"
+   }
+  ],
+  "hidden": [
+   {
+    "sessionId": "local_h",
+    "title": "Old invoice template",
+    "state": "asked",
+    "project": "acme",
+    "subproject": null,
+    "repo": "invoices",
+    "needs": "Made-up question for Old invoice template",
+    "lastActivityAt": 1794492800000,
+    "waitingMs": 7200000,
+    "link": "claude://claude.ai/epitaxy/local_h",
+    "section": "main",
+    "hiddenBy": {
+     "kind": "dismiss"
+    }
+   }
+  ],
+  "caughtUp": [],
+  "counts": {
+   "main": 6,
+   "asked": 3,
+   "working": 2,
+   "pinned": 0,
+   "stale": 0,
+   "quiet": 0,
+   "hidden": 1,
+   "caughtUp": 0,
+   "scanned": 9
+  }
+ },
+ "state": {
+  "version": 1,
+  "hidden": {
+   "local_h": {
+    "kind": "dismiss",
+    "lastActivityAt": 1794492800000,
+    "at": 1794494000000
+   }
+  },
+  "pinned": {}
+ }
+}

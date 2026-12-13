@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import server  # noqa: E402
@@ -148,6 +149,40 @@ class StateTests(unittest.TestCase):
         self.httpd.server_close()
         self.start()
         self.assertEqual(self.state()["hidden"]["local_abc"]["until"], until)
+
+    def test_widget_revision(self):
+        # The widget's tokens include this number, so it moves only when a choice is really saved.
+        before = self.httpd.widget_revision
+        empty = {"version": 1, "hidden": {}, "pinned": {}}
+        with mock.patch.object(server, "write_state", side_effect=OSError("made-up disk failure")):
+            with self.assertRaises(OSError):
+                server.save_choices(self.httpd, empty, now_ms())
+        self.assertEqual(self.post({"action": "nope", "sessionId": "local_a"})[0], 400)
+        revision_after_failure = self.httpd.widget_revision
+        self.assertEqual(revision_after_failure, before)
+        self.assertEqual(self.post({"action": "restore", "sessionId": "local_a"})[0], 200)
+        revision_after_success = self.httpd.widget_revision
+        self.assertEqual(revision_after_success, before + 1)
+
+    def test_browser_save_invalidates_widget(self):
+        card = {"sessionId": "local_a", "title": "Made-up", "state": "asked", "lastActivityAt": now_ms() - 60_000,
+                "project": "acme", "repo": "repo", "needs": "Made-up question"}
+        status = {"schema": 1, "generatedAt": now_ms(), "error": None, "projects": [], "main": [card],
+                  "scheduled": [], "stale": [], "quiet": [], "working": [], "hidden": [], "caughtUp": [],
+                  "counts": {"main": 1, "working": 0, "hidden": 0}}
+        with open(os.path.join(self.root, "data", "status.json"), "w", encoding="utf-8") as f:
+            json.dump(status, f)
+        headers = {"Origin": self.origin, "Content-Type": "application/json"}
+        for change in ("pin", "unpin", "restore"):
+            with self.subTest(change=change):
+                code, body = self.request("GET", "/widget.json")
+                self.assertEqual(code, 200, body)
+                token = json.loads(body)["rows"][0]["token"]
+                self.assertEqual(self.post({"action": change, "sessionId": "local_a"})[0], 200)
+                stale_post, _ = self.request("POST", "/widget/action",
+                                             json.dumps({"action": "dismiss", "token": token}), headers=headers)
+                self.assertEqual(stale_post, 409)
+        self.assertEqual(self.state()["hidden"], {})
 
     # Guards ---------------------------------------------------------------------------------
 
