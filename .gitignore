@@ -13,3 +13,6 @@ __pycache__/
 
 # This Mac's own settings (overrides config.json; see README "Settings")
 config.local.json
+
+# Xcode per-user settings (macos/)
+xcuserdata/
