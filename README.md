@@ -94,6 +94,58 @@ Safari choose File → Add to Dock. Use `127.0.0.1`, not `localhost`.
 To remove it, run `./uninstall.sh`. It stops both agents and moves their files to the Trash. Your settings
 and `data/` stay where they are.
 
+## Notification Center widget (optional)
+
+A large widget with the first five sessions that need you. Each title opens its session, and each row has a
+Snooze (one hour) and a Dismiss (until there's new activity) button. When fewer than five need you, sessions
+still working fill the rest (title only), then up to three finished ones. The dashboard works without it.
+
+It needs the dashboard installed as above, macOS 27 and Xcode to build it. If your dashboard was already
+running before you got the widget's code, restart its server first (`launchctl kickstart`, under Install), or
+the widget says it's unavailable.
+
+Build it:
+
+```bash
+xcodebuild -project macos/Sessionbell.xcodeproj -scheme Sessionbell -configuration Release -destination 'platform=macOS' -derivedDataPath "$HOME/Library/Developer/SessionbellBuild" build
+```
+
+Unregister the build's own copy, so macOS only sees the installed one:
+
+```bash
+pluginkit -r "$HOME/Library/Developer/SessionbellBuild/Build/Products/Release/Sessionbell.app"/Contents/PlugIns/SessionbellWidget.appex && /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$HOME/Library/Developer/SessionbellBuild/Build/Products/Release/Sessionbell.app"
+```
+
+Install and open it (if `~/Applications/Sessionbell.app` already exists, quit it and move it to the Trash first):
+
+```bash
+mkdir -p "$HOME/Applications" && ditto "$HOME/Library/Developer/SessionbellBuild/Build/Products/Release/Sessionbell.app" "$HOME/Applications/Sessionbell.app" && open "$HOME/Applications/Sessionbell.app"
+```
+
+Then open Notification Center (click the date in the menu bar), choose **Edit Widgets**, search for
+Sessionbell and add it. The app doesn't need to stay open.
+
+**Using it**
+
+- Press a title to open the session, or **Open all** for the dashboard (in its installed Chrome app, if you
+  have it). If it says the session couldn't be
+  opened, it has left the list since the widget loaded it (or the dashboard isn't answering): press the
+  widget's refresh button, or use **Open all**.
+- The list refreshes when macOS decides to. After five minutes it says it's old and hides the buttons; press
+  the refresh button.
+- "Session changed. Refresh." means the row changed, or another button was just pressed: wait for the list to
+  reload. "Couldn't confirm. Refresh to check." means no clear answer came back.
+- A pinned session shows a pin and can't be hidden from the widget. Two sessions that look alike show their
+  folder, and when even that doesn't tell them apart, an arrow that opens the dashboard.
+- To bring back a session you hid, open the dashboard, go to **Hidden** and press **Show again**.
+
+**Privacy.** The widget shows session titles, so anyone who sees your screen or a screen share can read them
+wherever you put it: in Notification Center or on the desktop. It talks only to `127.0.0.1:8790` on your Mac.
+
+**Remove it.** Right-click the widget and choose Remove Widget, quit the Sessionbell app and move
+`~/Applications/Sessionbell.app` to the Trash. The dashboard, its login agents and your saved choices stay.
+To add it again, repeat the steps above.
+
 ## Start a session from Finder
 
 An optional Finder Quick Action: right-click a folder → Quick Actions → **Open in Claude Code**, and the

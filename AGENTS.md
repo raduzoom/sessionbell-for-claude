@@ -104,6 +104,40 @@ When you change how fast the dashboard updates, edit `config.json` (top level, s
   one tab and `navigate` it.
 - `index.html` holds the approved design's stylesheet inline (from `design/claude-design-result/sn.css`);
   edit it there. The project bar (top) and the Working section are later changes the canvas doesn't show.
+- **Port `127.0.0.1:8793` is the widget's fake service** (added 2026-12-13): `tools/widget_fixture.py`, the real
+  `server.py` on a throwaway copy with made-up data from `tests/fixtures/widget/`, replies off, no port option.
+  Start it with `/usr/bin/python3 -I -B tools/widget_fixture.py`; `GET /probe` says what the demo widget sent
+  (counts and made-up ids). Plan: `plans/notification-center-implementation.md`.
+- **`GET /widget.json`** (added 2026-12-13) is the widget's list: the page's All-projects "Needs you" rows,
+  then `workingRows` (the page's Working section) and up to three `finishedRows` (Quieter and Caught up as one
+  list, newest first) for the places left free.
+  When you change the order or hide rule, a section, a state or a `status.json` field it reads, change
+  `server.widget_visible` / `_check_status` with the page and scanner (`tests/test_page_rule.py` compares
+  them). It refuses anything it doesn't know, so a missed change shows as "unavailable", not a wrong count.
+  Every save goes through `save_choices`, which makes older widget tokens stop working.
+- **`POST /widget/action`** (added 2026-12-13) is the widget's only write: `{"action":"snooze"|"dismiss",
+  "token":…}` with the page's own `Origin`. It saves only for a first-five row that is unchanged, unpinned and
+  told apart from its twins (409 otherwise). It never pins, unpins, restores or replies. A running server has
+  the route only after a restart.
+
+## Notification Center widget (`macos/`, started 2026-12-13)
+
+When you continue this work, or start it on another Mac, read `plans/notification-center-handoff.md` first
+(state, setup checks, what the next phase must know).
+
+Optional Swift app + WidgetKit extension; the dashboard never needs it. Plan:
+`plans/notification-center-implementation.md` (run from the project root; its § Execution conventions has the
+test, Demo build and Release commands). Build output stays in `~/Library/Developer/SessionbellBuild`.
+
+- Debug and FixtureRelease are the demo (`local.sessionbell.demo`, port 8793); Release is real (8790).
+- No signing identity on this Mac: targets are signed to run locally, and the widget works that way
+  (checked 2026-12-13). Ignore chronod's "purging instead because we shouldn't cache it" log line.
+- A second copy with the same bundle id confuses macOS, so the test run builds only the tests. After a
+  Release build, `pluginkit -r <appex>` its widget unless it is meant to be installed, and check with
+  `pluginkit -m -A -D -v -i local.sessionbell.demo.widget`.
+- The real widget is installed only as `~/Applications/Sessionbell.app` (README § Notification Center widget).
+  To update it: quit it, `trash` that copy, then follow the README's build, unregister and install commands.
+- `project.pbxproj` uses explicit file lists: add every new file to its targets by hand.
 
 ## Running at login (Phase 4)
 
@@ -114,6 +148,8 @@ When you change how fast the dashboard updates, edit `config.json` (top level, s
 
 - Labels `local.sessionbell.scanner` and `.server` (before 2026-11-17: `local.sessions-attention.*`; install.sh and uninstall.sh remove those), in `~/Library/LaunchAgents/`. Both run
   `/usr/bin/python3 -I` (3.9: launchd has a minimal PATH), so code must stay 3.9-compatible.
+- A Mac set up before the rename may still run the old labels, so the restart line finds nothing: run
+  `./install.sh` there once (done on MBR16 M4 on 2026-12-13).
 - Logs: `data/logs/scanner.log` and `server.log` (Dropbox-ignored). They can hold real titles: agents check
   only their size or count lines, never read them.
 - The page loads code fresh on reload, but the server keeps its Python code until restarted (the kickstart
