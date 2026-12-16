@@ -168,7 +168,11 @@ class ProjectionTests(unittest.TestCase):
         for value in (None, state(), {"version": 1, "hidden": {}}):       # absent, empty, from before pins
             self.write(root, "status.json", good)
             self.write(root, "state.json", value)
-            self.assertEqual(server.widget_inputs(root, NOW)[1], state())
+            self.assertEqual(server.widget_inputs(root, NOW)[1], dict(state(), read={}))
+        # Read marks (added 2026-12-16): a broken one makes the widget unavailable, like any other entry.
+        self.assertEqual(outcome(good, dict(state(), read={"local_a": {"lastActivityAt": "x"}})), "unavailable")
+        self.assertEqual(outcome(good, dict(state(), read=[])), "unavailable")
+        self.assertEqual(outcome(good, dict(state(), read={"local_a": {"lastActivityAt": NOW, "at": NOW}})), "ok")
         self.assertEqual(outcome(good, state({"local_a": entry}, {"local_w": {"at": NOW}})), "ok")
 
         self.assertEqual(outcome(status(generated=NOW - 180_000)), "ok")

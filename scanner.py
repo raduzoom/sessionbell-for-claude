@@ -59,12 +59,16 @@ CAUGHT_UP_MAX = 50
 SUBAGENT_MAX_AGE_MS = 72 * 60 * 60_000      # 72 hours (the user's choice, 2026-11-16)
 SNOOZE_MAX_MS = 8 * 24 * 60 * 60_000   # the longest snooze the server accepts
 UNREADABLE_LIMIT = 0.10                # more unreadable files than this is an error
+# A session titled "... master session" runs a project through its child sessions and only repeats what they
+# ask, so it is left out of every list, count and banner, like an archived one (the user's call, 2026-12-16).
+# The title is the only sign: the app's spawnedFrom link also marks ordinary sessions that started one side task.
+MASTER_TITLE = re.compile(r"\bmaster session\b", re.IGNORECASE)
 WORKTREE_MARK = "/.claude/worktrees/"
 LINK_PREFIX = "claude://claude.ai/epitaxy/"
 
 NEEDS_YOU = ("asked", "stuck", "blocked")
 # "read" is only for a pinned session you've read: unpinned it would leave the list; pinned it stays in Quieter.
-RANK = {"asked": 0, "stuck": 1, "blocked": 2, "review_ready": 3, "unread": 4, "working": 5, "read": 6}
+RANK = {"asked": 0, "stuck": 1, "blocked": 2, "review_ready": 3, "unread": 3, "working": 5, "read": 6}
 SECTIONS = ("main", "scheduled", "stale", "quiet")
 
 
@@ -274,12 +278,14 @@ def classify(s, now):
     active = s.get("subagentActiveAt")
     if _number(active) and now - active <= STUCK_QUIET_MS:
         return "working"
+    focused = s.get("lastFocusedAt")
+    if s["lastActivityAt"] <= (focused if isinstance(focused, (int, float)) else 0):
+        return None                    # opened since its last activity: read
+    # The app labels some turns review_ready that need nothing (seen 2026-12-16), so Review, like
+    # Unread, lasts only until you open the session.
     if summary.get("status_category") in ("review_ready", "blocked"):
         return "review_ready"
-    focused = s.get("lastFocusedAt")
-    if s["lastActivityAt"] > (focused if isinstance(focused, (int, float)) else 0):
-        return "unread"
-    return None
+    return "unread"
 
 
 def _is_btw(s):
@@ -553,6 +559,19 @@ def hidden_by(card, state, now):
     return None
 
 
+# Mark read (added 2026-12-16): only these states can be marked read; the same as server.MARKABLE.
+MARKABLE = ("unread", "review_ready")
+
+
+def marked_read(sid, last, state_name, state):
+    """True when you marked this Unread or Review session read and it has had no activity since. It then counts
+    as read: Caught up, or the end of Quieter when pinned. state.json "read": {sid: {"lastActivityAt": ms}}."""
+    reads = state.get("read") if isinstance(state, dict) else None
+    entry = reads.get(sid) if isinstance(reads, dict) else None
+    return (state_name in MARKABLE and isinstance(entry, dict) and _number(entry.get("lastActivityAt"))
+            and last <= entry["lastActivityAt"])
+
+
 def pinned_ids(state):
     """The sessions you pinned (added 2026-11-15). A pin never ends by itself: only Unpin, Snooze or Dismiss."""
     pinned = state.get("pinned") if isinstance(state, dict) else None
@@ -598,6 +617,10 @@ def error_status(error, scanned, now, menu=None):
     return status
 
 
+def is_master(s):
+    return bool(MASTER_TITLE.search(s["title"]))
+
+
 def build_status(sessions, problems, total, projects, state, now):
     error = health_error(sessions, problems, total)
     if error:
@@ -610,10 +633,12 @@ def build_status(sessions, problems, total, projects, state, now):
     # A pinned session stays where it would be anyway, in the same order, with "pinned": true. Once you've
     # read it (it would drop off), it stays in Quieter as "read" until you unpin it. A pin beats any hide.
     pins = pinned_ids(state)
-    live = [s for s in sessions if s.get("isArchived") is not True]
+    live = [s for s in sessions if s.get("isArchived") is not True and not is_master(s)]
     regular, latest = collapse_scheduled([s for s in live if s["sessionId"] not in pins])
     for s in regular + [s for s in live if s["sessionId"] in pins]:
         state_name = classify(s, now)
+        if marked_read(s["sessionId"], s["lastActivityAt"], state_name, state):
+            state_name = None
         pinned = s["sessionId"] in pins
         if state_name is None and not pinned:
             # Nothing left to do and you've read it: Caught up, so it can still be opened (never counted).

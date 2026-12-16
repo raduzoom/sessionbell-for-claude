@@ -132,13 +132,13 @@ class StateTests(unittest.TestCase):
         self.assertNotIn("bad id", pinned)
 
     def test_get_state_missing_is_empty(self):
-        self.assertEqual(self.state(), {"version": 1, "hidden": {}, "pinned": {}})
+        self.assertEqual(self.state(), {"version": 1, "hidden": {}, "pinned": {}, "read": {}})
 
     def test_broken_state_reads_empty(self):
         for text in ("{ half", "[1]", '{"version": 1, "hidden": [1]}'):
             with open(self.state_file(), "w", encoding="utf-8") as f:
                 f.write(text)
-            self.assertEqual(self.state(), {"version": 1, "hidden": {}, "pinned": {}})
+            self.assertEqual(self.state(), {"version": 1, "hidden": {}, "pinned": {}, "read": {}})
         # A POST over a broken file starts clean instead of failing.
         self.assertEqual(self.post({"action": "restore", "sessionId": "local_x"})[0], 200)
 
@@ -292,6 +292,44 @@ class StateTests(unittest.TestCase):
         self.post({"action": "snooze", "sessionId": "local_abc", "until": now_ms() + 3600_000})
         self.assertEqual(os.stat(self.state_file()).st_mode & 0o077, 0)
         self.assertEqual(sorted(os.listdir(os.path.join(self.root, "data"))), ["state.json"])
+
+    # Mark read (added 2026-12-16) -------------------------------------------------------------
+
+    def test_read_and_unread_round_trip_keep_the_pin(self):
+        self.post({"action": "pin", "sessionId": "local_abc"})
+        code, body = self.post({"action": "read", "sessionId": "local_abc", "lastActivityAt": 1234.5})
+        self.assertEqual(code, 200)
+        saved = json.loads(body)
+        self.assertEqual(saved["read"]["local_abc"]["lastActivityAt"], 1234.5)     # kept exactly
+        self.assertIn("local_abc", saved["pinned"])
+        self.assertEqual(saved["hidden"], {})
+        code, body = self.post({"action": "unread", "sessionId": "local_abc"})
+        self.assertEqual((code, json.loads(body)["read"]), (200, {}))
+        self.assertIn("local_abc", self.state()["pinned"])
+
+    def test_read_needs_a_time(self):
+        for last in (None, "x", 0, now_ms() + 2 * DAY):
+            code, _ = self.post({"action": "read", "sessionId": "local_abc", "lastActivityAt": last})
+            self.assertEqual(code, 400, last)
+        self.assertEqual(self.state()["read"], {})
+
+    def test_other_actions_keep_read_marks(self):
+        self.post({"action": "read", "sessionId": "local_a", "lastActivityAt": 1})
+        for body in ({"action": "pin", "sessionId": "local_b"}, {"action": "unpin", "sessionId": "local_b"},
+                     {"action": "dismiss", "sessionId": "local_b", "lastActivityAt": 1},
+                     {"action": "restore", "sessionId": "local_a"}):
+            self.post(body)
+            self.assertEqual(list(self.state()["read"]), ["local_a"], body)
+
+    def test_broken_or_old_read_marks_dropped(self):
+        t = now_ms()
+        with open(self.state_file(), "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "hidden": {}, "read": {
+                "local_keep": {"lastActivityAt": 1, "at": t - 89 * DAY}, "local_old": {"lastActivityAt": 1, "at": t - 91 * DAY},
+                "local_bad": {"lastActivityAt": "x"}, "local_none": True, "nope": {"lastActivityAt": 1}}}, f)
+        self.assertEqual(sorted(self.state()["read"]), ["local_keep", "local_old"])    # GET only cleans
+        self.post({"action": "restore", "sessionId": "local_x"})
+        self.assertEqual(sorted(self.state()["read"]), ["local_keep"])
 
     def test_prune_ended_snoozes(self):
         old = {"version": 1, "hidden": {"local_old": {"kind": "snooze", "until": now_ms() - 1000, "at": now_ms() - DAY}}}

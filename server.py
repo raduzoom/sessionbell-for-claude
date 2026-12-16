@@ -61,7 +61,9 @@ CAUGHT_UP_MS = 7 * 24 * 60 * 60 * 1000          # the same as scanner.CAUGHT_UP_
 DISMISS_KEEP_MS = 90 * 24 * 60 * 60 * 1000
 MAX_ENTRIES = 1000
 MAX_PINS = 200                          # pins never end by themselves; keep the newest this many
-ACTIONS = ("snooze", "dismiss", "restore", "pin", "unpin")
+ACTIONS = ("snooze", "dismiss", "restore", "pin", "unpin", "read", "unread")
+# Mark read (added 2026-12-16): only these states can be marked read; the same as scanner.MARKABLE.
+MARKABLE = ("unread", "review_ready")
 
 # POST /reply limits
 MAX_REPLY_CHARS = 4000
@@ -166,11 +168,22 @@ def read_state(path):
         pinned = {}
     pins = {sid: {"at": e["at"] if _number(e.get("at")) else 0} for sid, e in pinned.items()
             if isinstance(sid, str) and SESSION_ID.fullmatch(sid) and isinstance(e, dict)}
-    return {"version": 1, "hidden": clean, "pinned": pins}
+    # Mark read (added 2026-12-16): {sessionId: {"lastActivityAt": ms, "at": ms}}, until it has new activity.
+    marked = data.get("read") if isinstance(data, dict) else None
+    if not isinstance(marked, dict):
+        marked = {}
+    reads = {sid: dict(e, at=e.get("at", 0)) for sid, e in marked.items()
+             if isinstance(sid, str) and SESSION_ID.fullmatch(sid) and _valid_read(e)}
+    return {"version": 1, "hidden": clean, "pinned": pins, "read": reads}
+
+
+def _valid_read(entry):
+    return (isinstance(entry, dict) and _number(entry.get("lastActivityAt"))
+            and ("at" not in entry or _number(entry.get("at"))))
 
 
 def prune(state, now):
-    """Drop ended snoozes and dismissals older than 90 days; keep the 1,000 newest entries."""
+    """Drop ended snoozes, and dismissals and read marks older than 90 days; keep the 1,000 newest of each."""
     kept = {}
     for sid, e in state["hidden"].items():
         if e["kind"] == "snooze" and e["until"] <= now:
@@ -180,7 +193,9 @@ def prune(state, now):
         kept[sid] = e
     newest = sorted(kept.items(), key=lambda item: item[1]["at"], reverse=True)[:MAX_ENTRIES]
     pins = sorted(state.get("pinned", {}).items(), key=lambda item: item[1]["at"], reverse=True)[:MAX_PINS]
-    return {"version": 1, "hidden": dict(newest), "pinned": dict(pins)}
+    reads = sorted(((sid, e) for sid, e in state.get("read", {}).items() if now - e["at"] <= DISMISS_KEEP_MS),
+                   key=lambda item: item[1]["at"], reverse=True)[:MAX_ENTRIES]
+    return {"version": 1, "hidden": dict(newest), "pinned": dict(pins), "read": dict(reads)}
 
 
 def apply_action(state, body, now):
@@ -191,17 +206,25 @@ def apply_action(state, body, now):
     if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
         raise ValueError("sessionId must look like local_…")
     if action not in ACTIONS:
-        raise ValueError("action must be snooze, dismiss, restore, pin or unpin")
+        raise ValueError("action must be snooze, dismiss, restore, pin, unpin, read or unread")
     hidden = dict(state["hidden"])
     pinned = dict(state.get("pinned", {}))
+    reads = dict(state.get("read", {}))
+    # Mark read keeps any pin (a pinned one stays at the end of Quieter); unread is its Undo.
+    if action in ("read", "unread"):
+        if action == "read":
+            reads[sid] = {"lastActivityAt": _activity(body, now), "at": now}
+        else:
+            reads.pop(sid, None)
+        return {"version": 1, "hidden": hidden, "pinned": pinned, "read": reads}
     # The latest choice wins: pinning shows a hidden session again; snoozing or dismissing unpins it.
     if action == "pin":
         hidden.pop(sid, None)
         pinned[sid] = {"at": now}
-        return {"version": 1, "hidden": hidden, "pinned": pinned}
+        return {"version": 1, "hidden": hidden, "pinned": pinned, "read": reads}
     if action == "unpin":
         pinned.pop(sid, None)
-        return {"version": 1, "hidden": hidden, "pinned": pinned}
+        return {"version": 1, "hidden": hidden, "pinned": pinned, "read": reads}
     if action == "snooze":
         until = body.get("until")
         if not _number(until) or not now < until <= now + SNOOZE_MAX_MS:
@@ -209,15 +232,20 @@ def apply_action(state, body, now):
         hidden[sid] = {"kind": "snooze", "until": int(until), "at": now}
         pinned.pop(sid, None)
     elif action == "dismiss":
-        last = body.get("lastActivityAt")
-        # Kept exactly (no rounding): the rule compares it with the session's own value.
-        if not _number(last) or not 0 < last <= now + DAY_MS:
-            raise ValueError("lastActivityAt must be a time up to now")
-        hidden[sid] = {"kind": "dismiss", "lastActivityAt": last, "at": now}
+        hidden[sid] = {"kind": "dismiss", "lastActivityAt": _activity(body, now), "at": now}
         pinned.pop(sid, None)
     else:
         hidden.pop(sid, None)
-    return {"version": 1, "hidden": hidden, "pinned": pinned}
+    return {"version": 1, "hidden": hidden, "pinned": pinned, "read": reads}
+
+
+def _activity(body, now):
+    """The session's lastActivityAt from the body, kept exactly (no rounding): the rules compare it with the
+    session's own value."""
+    last = body.get("lastActivityAt")
+    if not _number(last) or not 0 < last <= now + DAY_MS:
+        raise ValueError("lastActivityAt must be a time up to now")
+    return last
 
 
 def _ensure_data_folder(folder):
@@ -346,18 +374,21 @@ def _check_state(data):
     if not isinstance(data, dict) or data.get("version") != 1:
         raise _unavailable()
     hidden, pinned = data.get("hidden"), data.get("pinned", {})       # pins were added later
-    if not (isinstance(hidden, dict) and isinstance(pinned, dict)):
+    reads = data.get("read", {})                                       # read marks later still (2026-12-16)
+    if not (isinstance(hidden, dict) and isinstance(pinned, dict) and isinstance(reads, dict)):
         raise _unavailable()
     try:
         good = (all(SESSION_ID.fullmatch(sid) and _valid_entry(e) for sid, e in hidden.items())
                 and all(SESSION_ID.fullmatch(sid) and isinstance(e, dict) and _number(e.get("at", 0))
-                        for sid, e in pinned.items()))
+                        for sid, e in pinned.items())
+                and all(SESSION_ID.fullmatch(sid) and _valid_read(e) for sid, e in reads.items()))
     except OverflowError:                                              # a number too big to be a time
         good = False
     if not good:
         raise _unavailable()
     return {"version": 1, "hidden": {sid: dict(e, at=e.get("at", 0)) for sid, e in hidden.items()},
-            "pinned": {sid: {"at": e.get("at", 0)} for sid, e in pinned.items()}}
+            "pinned": {sid: {"at": e.get("at", 0)} for sid, e in pinned.items()},
+            "read": {sid: dict(e, at=e.get("at", 0)) for sid, e in reads.items()}}
 
 
 def widget_inputs(root, now):
@@ -368,7 +399,7 @@ def widget_inputs(root, now):
     _check_status(status, now)
     state = _strict_json(state_path(root))
     if state is _MISSING:
-        return status, {"version": 1, "hidden": {}, "pinned": {}}
+        return status, {"version": 1, "hidden": {}, "pinned": {}, "read": {}}
     return status, _check_state(state)
 
 
@@ -382,6 +413,14 @@ def _hidden_now(card, hidden, now):
     if entry.get("kind") == "dismiss":
         return _number(entry.get("lastActivityAt")) and card["lastActivityAt"] <= entry["lastActivityAt"]
     return False
+
+
+def marked_read(card, reads):
+    """The same rule as scanner.marked_read and the page's markedRead: an Unread or Review card you marked read,
+    with no activity since."""
+    entry = reads.get(card["sessionId"]) if isinstance(reads, dict) else None
+    return (card.get("state") in MARKABLE and isinstance(entry, dict) and _number(entry.get("lastActivityAt"))
+            and card["lastActivityAt"] <= entry["lastActivityAt"])
 
 
 def _folder_name(repo):
@@ -411,12 +450,14 @@ def widget_lists(status, state, now):
     entries = [(c, key) for key in ("main", "scheduled") for c in status[key]]
     entries += [(c, c.get("section")) for c in status["hidden"]]       # Show again brings these back
     entries += [(c, key) for key in ("working", "quiet", "caughtUp") for c in status.get(key, [])]
-    pins, hidden = state.get("pinned") or {}, state.get("hidden") or {}
+    pins, hidden, reads = state.get("pinned") or {}, state.get("hidden") or {}, state.get("read") or {}
     lists = {key: [] for key in WIDGET_LISTS}
     for card, section in entries:
         if section not in lists:
             continue
         pinned = isinstance(pins.get(card["sessionId"]), dict)
+        if marked_read(card, reads):                    # Mark read: the page shows it as read (Caught up)
+            card = dict(card, state="read")
         if not pinned and card["state"] == "read" and now - card["lastActivityAt"] > CAUGHT_UP_MS:
             continue                                    # the page drops it from Caught up after a week
         if pinned or not _hidden_now(card, hidden, now):

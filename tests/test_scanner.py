@@ -73,6 +73,8 @@ def blocked(sid="local_blocked", needs="Sign in again", **kw):
 
 
 def summary(category, sid, **kw):
+    if category == "review_ready" and "focused" not in kw:
+        kw["focused"] = kw.get("last", NOW - 10 * MIN) - MIN      # not opened since: Review shows only then
     return session(sid, postTurnSummary={"status_category": category, "needs_action": "",
                                          "status_detail": "Done"}, **kw)
 
@@ -321,10 +323,23 @@ class ClassifyTests(unittest.TestCase):
     def test_review_ready(self):
         self.assertEqual(scanner.classify(summary("review_ready", "local_r"), NOW), "review_ready")
 
+    def test_review_ready_clears_once_opened(self):
+        # The app can label a turn review_ready though it needs nothing (seen 2026-12-16): once you have
+        # opened the session after its last activity it is read, like Unread.
+        s = summary("review_ready", "local_r", focused=NOW - 10 * MIN)
+        self.assertIsNone(scanner.classify(s, NOW))
+        s = summary("review_ready", "local_r", focused=NOW - MIN)
+        self.assertIsNone(scanner.classify(s, NOW))
+
+    def test_review_ready_comes_back_with_new_activity(self):
+        s = summary("review_ready", "local_r", last=NOW - MIN, focused=NOW - 10 * MIN)
+        self.assertEqual(scanner.classify(s, NOW), "review_ready")
+
     def test_btw_session_is_never_blocked(self):
         # A btw fork carries its parent's history; the app's summary can pick up the parent's blocked
         # request although the btw turn only answered your question (seen 2026-11-12).
-        s = blocked("local_btw", needs="Stop the parent's server", btwLoweredFrom="local_parent")
+        s = blocked("local_btw", needs="Stop the parent's server", btwLoweredFrom="local_parent",
+                    focused=NOW - 11 * MIN)
         self.assertEqual(scanner.classify(s, NOW), "review_ready")
         self.assertEqual(scanner.needs_text(s), "detail")
 
@@ -722,6 +737,17 @@ class StatusTests(unittest.TestCase):
         status = self.build([asked(isArchived=True), blocked()])
         self.assertEqual(self.ids(status["main"]), ["local_blocked"])
 
+    def test_master_sessions_ignored(self):
+        working = session("local_mw", title="Tools master session", lastTurnEdgeAt=NOW - MIN)
+        read = session("local_mr", title="Master Session for site")
+        status = self.build([asked(title="tools — master session"), working, read,
+                             blocked(title="Remastered session notes"), summary("unread", "local_u")],
+                            state={"pinned": {"local_asked": {"at": NOW}}})
+        listed = [c for key in ("main", "scheduled", "stale", "quiet", "working", "hidden", "caughtUp")
+                  for c in status[key]]
+        self.assertEqual(sorted(self.ids(listed)), ["local_blocked", "local_u"])
+        self.assertEqual((status["counts"]["main"], status["counts"]["pinned"]), (1, 0))
+
     def test_stale_after_seven_days(self):
         status = self.build([blocked("local_old", last=NOW - 8 * DAY), blocked("local_new", last=NOW - 6 * DAY),
                              summary("review_ready", "local_rr", last=NOW - 30 * DAY)])
@@ -741,7 +767,8 @@ class StatusTests(unittest.TestCase):
         status = self.build(sessions)
         self.assertEqual(self.ids(status["main"]),
                          ["local_asked_new", "local_asked_old", "local_stuck", "local_blocked"])
-        self.assertEqual(self.ids(status["quiet"]), ["local_review", "local_unread"])
+        # Review and Unread share a rank (2026-12-16, the user's call): newest first, whichever it is.
+        self.assertEqual(self.ids(status["quiet"]), ["local_unread", "local_review"])
 
     def test_card_fields(self):
         status = self.build([asked("local_q", question="Run the check?", title="TICKET-1 Thing",
@@ -935,6 +962,44 @@ class CaughtUpTests(unittest.TestCase):
 
 
 # 8. Writing ---------------------------------------------------------------------------------
+
+class MarkReadTests(unittest.TestCase):
+    """Mark read (added 2026-12-16): an Unread or Review session you marked read counts as read until it changes."""
+
+    def build(self, sessions, reads, pins=()):
+        state = {"read": reads, "pinned": {sid: {"at": NOW} for sid in pins}}
+        return scanner.build_status(sessions, 0, len(sessions), config(), state, NOW)
+
+    def test_marked_unread_and_review_go_to_caught_up(self):
+        sessions = [summary("completed", "local_u", focused=0), summary("review_ready", "local_rr", last=NOW - HOUR)]
+        reads = {"local_u": {"lastActivityAt": NOW - 10 * MIN}, "local_rr": {"lastActivityAt": NOW - HOUR}}
+        status = self.build(sessions, reads)
+        self.assertEqual(status["quiet"], [])
+        self.assertEqual([(c["sessionId"], c["state"]) for c in status["caughtUp"]],
+                         [("local_u", "read"), ("local_rr", "read")])
+
+    def test_new_activity_ends_the_mark(self):
+        status = self.build([summary("completed", "local_u", focused=0)], {"local_u": {"lastActivityAt": NOW - 10 * MIN - 1}})
+        self.assertEqual([(c["sessionId"], c["state"]) for c in status["quiet"]], [("local_u", "unread")])
+
+    def test_pinned_marked_read_stays_at_the_end_of_quieter(self):
+        sessions = [summary("completed", "local_u", focused=0), summary("completed", "local_other", focused=0, last=NOW - DAY)]
+        status = self.build(sessions, {"local_u": {"lastActivityAt": NOW}}, pins=["local_u"])
+        self.assertEqual([(c["sessionId"], c["state"], c.get("pinned")) for c in status["quiet"]],
+                         [("local_other", "unread", None), ("local_u", "read", True)])
+
+    def test_needs_you_and_working_ignore_the_mark(self):
+        work = session("local_w", lastTurnEdgeAt=NOW - MIN)
+        reads = {sid: {"lastActivityAt": NOW} for sid in ("local_asked", "local_blocked", "local_w")}
+        status = self.build([asked(), blocked(), work], reads)
+        self.assertEqual([c["sessionId"] for c in status["main"]], ["local_asked", "local_blocked"])
+        self.assertEqual([c["sessionId"] for c in status["working"]], ["local_w"])
+
+    def test_broken_marks_ignored(self):
+        for reads in ({"local_u": {"lastActivityAt": "x"}}, {"local_u": True}, [], None, {"local_u": {}}):
+            status = self.build([summary("completed", "local_u", focused=0)], reads)
+            self.assertEqual([c["state"] for c in status["quiet"]], ["unread"], reads)
+
 
 class WriteTests(TempDir):
     def test_replaces_file(self):

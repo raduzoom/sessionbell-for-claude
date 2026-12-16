@@ -72,7 +72,7 @@ function snStateSink(fails) {
   var state = null;
   function copy(x) { return JSON.parse(JSON.stringify(x)); }
   function seed() {
-    state = { version: 1, hidden: {}, pinned: {} };
+    state = { version: 1, hidden: {}, pinned: {}, read: {} };
     ['main', 'scheduled', 'working', 'stale', 'quiet'].forEach(function (k) {
       (SN_FIXTURE[k] || []).forEach(function (c) { if (c.pinned) state.pinned[c.sessionId] = { at: SN_BASE }; });
     });
@@ -90,6 +90,8 @@ function snStateSink(fails) {
       var now = Date.now();
       if (b.action === 'pin') { delete state.hidden[b.sessionId]; state.pinned[b.sessionId] = { at: now }; }
       else if (b.action === 'unpin') delete state.pinned[b.sessionId];
+      else if (b.action === 'read') state.read[b.sessionId] = { lastActivityAt: b.lastActivityAt, at: now };
+      else if (b.action === 'unread') delete state.read[b.sessionId];
       else if (b.action === 'snooze') { state.hidden[b.sessionId] = { kind: 'snooze', until: b.until, at: now }; delete state.pinned[b.sessionId]; }
       else if (b.action === 'dismiss') { state.hidden[b.sessionId] = { kind: 'dismiss', lastActivityAt: b.lastActivityAt, at: now }; delete state.pinned[b.sessionId]; }
       else delete state.hidden[b.sessionId];

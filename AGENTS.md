@@ -83,6 +83,13 @@ When you change how fast the dashboard updates, edit `config.json` (top level, s
 - A btw session (`btwLoweredFrom` set) is never "blocked": the app's `postTurnSummary` can report the parent's
   blocked request, because the fork's transcript starts with the parent's history. It counts as review-ready,
   and its subtitle skips `needs_action` (found 2026-11-12; a change from the handoff's rule).
+- Review (`review_ready`) lasts only until you open the session, like Unread: `classify` returns read once
+  `lastFocusedAt` >= `lastActivityAt`, whatever `status_category` says (changed 2026-12-16, the user's ask; the
+  handoff kept Review until the next turn). The app labels some turns review_ready that need nothing ("will
+  report when it finishes"). A Haiku second opinion was considered and set aside: the app's label is already a
+  model's, and only `lastFocusedAt` knows you've read it. Review and Unread share a rank (`RANK`, 3, in
+  scanner and page, the user's call): Quieter is newest first whichever it is; `tests/test_page_rule.py`
+  checks both tables match.
 - The app no longer saves the next-step question (`turnWrapUp.needsUser` is in none of the session files,
   found 2026-11-12). For a finished turn with a `turnWrapUp`, the scanner reads the last 1 MB of the CLI
   transcript `~/.claude/projects/*/<cliSessionId>.jsonl`: the latest `mcp__ccd_turn__wrap_up` call's `ask`,
@@ -162,7 +169,7 @@ test, Demo build and Release commands). Build output stays in `~/Library/Develop
 
 ## Caught up (added 2026-11-17)
 
-A finished session you've read (nothing asked, not blocked or review-ready, focused after its last activity)
+A finished session you've read (nothing asked, not blocked, focused after its last activity)
 used to vanish from the list. Now it goes to **Caught up**, a folded section between Quieter and Hidden, so it
 can still be opened. The user chose the name (other options were Recent, Done, History).
 
@@ -176,6 +183,32 @@ can still be opened. The user chose the name (other options were Recent, Done, H
   sends it to Caught up. The page (`applyState`, `CAUGHT_UP_MS` / `CAUGHT_UP_MAX`) and the scanner share the
   rule; `tests/test_page_rule.py` checks it.
 - Snapshots: `CAUGHT_UP` in `tools/snapshot.py`, added wherever the Working cards are.
+
+## Mark read (added 2026-12-16)
+
+The user asked for it on the right-click menu. **Mark read** (key R) is on Unread and Review cards (the Quieter
+states, `MARKABLE`), pinned or not; never on Needs you, Working or read cards. It saves
+`state.json` `"read": {sessionId: {"lastActivityAt", "at"}}` through `POST /state` `action: "read"`, and the
+session then counts as read until its `lastActivityAt` moves: Caught up, or the end of Quieter when pinned.
+Opening a Review session in the app doesn't clear Review, because the state comes from the app's summary,
+not focus. Before this, a Review card stayed in Quieter until you dismissed it.
+
+- It keeps the pin and any hide entry. The toast's Undo sends `action: "unread"` (`showToast`'s `undoAction`), not
+  `restore`, so Show again on a hidden card never clears a read mark.
+- The rule is in three places: `scanner.marked_read` (right after `classify`), the page's `markedRead`
+  (in `applyState`), and `server.marked_read` (in `widget_lists`). `tests/test_page_rule.py` compares them,
+  and the widget cases include read marks. `prune` drops marks older than 90 days and keeps the newest 1,000.
+- The widget's `_check_state` refuses a broken `"read"` (unavailable), the same as for other entries.
+  Snapshots: `snStateSink` in `tools/snapshot.py` handles `read` / `unread`.
+
+## Master sessions are ignored (added 2026-12-16)
+
+The user's call: a session whose title contains "master session" (`scanner.MASTER_TITLE`, any case, whole
+words) runs a project through child sessions and only repeats what they ask, so `build_status` leaves it out
+like an archived one: no section, count, banner, widget row or reply. Its folder stays in the New session
+picker. The title is the only sign: of 3 master titles on 2026-12-16 only one was a `spawnedFrom.sessionId`
+parent, and 3 ordinary sessions that started one side task were parents too. Page and widget need no change,
+since they only see `status.json`. To show one again, rename it.
 
 ## Dismissing a Working card (added 2026-11-21)
 
@@ -215,11 +248,12 @@ gets no menu. A visible + button on the pill came first the same day and was rem
 A pinned session keeps its place: same section, same order (within its folder group: see Folder pills), with a pin in a ringed circle before its title
 (and "Pinned" in the session pane). It never gets its own section (the user's call, 2026-11-15). Once you've
 read it, when it would drop off the list, it stays at the end of Quieter with a grey "Read" badge until you
-unpin it. Pin / Unpin is the first item in the "More actions" menu; a pinned card's menu has only Unpin, a
-working card's Pin and Dismiss. Right-clicking a list row opens the same menu at the pointer in every layout (added
+unpin it. Pin / Unpin is the first item in the "More actions" menu; a pinned card's menu has only Unpin (plus
+Mark read on an Unread or Review card), a working card's Pin and Dismiss. Right-clicking a list row opens the same menu at the pointer in every layout (added
 2026-11-16: `openCtx` / `placeCtx` in `index.html`, kept inside the list).
 While any of these menus is open, **P** runs Pin / Unpin and **D** runs Dismiss (added 2026-11-21, the user's
-ask); each item shows its letter on the right (`keyHint`, `menuKeys`). A menu without Dismiss ignores D.
+ask); **R** runs Mark read (2026-12-16). Each item shows its letter on the right (`keyHint`, `menuKeys`). A menu
+without that item ignores the key.
 
 - `state.json` has `"pinned": {sessionId: {"at": ms}}`, written by `POST /state` with `action` `pin` / `unpin`.
   Pins never expire; the server keeps the newest 200 (`MAX_PINS`). The latest choice wins: pinning clears a

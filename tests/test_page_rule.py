@@ -78,7 +78,7 @@ def widget_cases():
     repos = ["web", "web (worktree)", "api", "docs", "", None]
     for case in range(300):
         lists = {"main": [], "scheduled": [], "working": [], "hidden": [], "quiet": [], "caught": []}
-        hidden, pinned = {}, {}
+        hidden, pinned, reads = {}, {}, {}
         for i in range(rng.randrange(0, 12)):
             sid = "local_%d_%d" % (case, i)
             section = rng.choice(["main"] * 6 + ["scheduled"] * 2 + ["working"] * 2)
@@ -113,7 +113,9 @@ def widget_cases():
                 hidden[sid] = {"kind": "dismiss", "lastActivityAt": last - rng.choice([0, 1])}
             if rng.random() < 0.1:
                 pinned[sid] = {"at": NOW}
-        cases.append((widget_status(**lists), {"version": 1, "hidden": hidden, "pinned": pinned}))
+            if rng.random() < 0.3:                                          # Mark read (2026-12-16)
+                reads[sid] = {"lastActivityAt": last - rng.choice([0, 1]), "at": NOW}
+        cases.append((widget_status(**lists), {"version": 1, "hidden": hidden, "pinned": pinned, "read": reads}))
     return cases
 
 
@@ -275,7 +277,49 @@ class PageRuleTests(unittest.TestCase):
         hid = [c["sessionId"] for c in (dict(s, state="read") for s in sessions) if scanner.hidden_by(c, dismissed, NOW)]
         self.assertEqual(hid, ["local_c1", "local_c3"])
 
-    # Folder pills (2026-12-02): same-folder rows in a section move together; worktrees join their folder.
+    def test_rank_matches_the_scanner(self):
+        # Review and Unread share a rank (2026-12-16): Quieter is newest first, whichever state.
+        self.assertEqual(run_page("console.log(JSON.stringify(RANK));", None), scanner.RANK)
+        self.assertEqual(scanner.RANK["review_ready"], scanner.RANK["unread"])
+
+    def test_marked_read_matches_the_scanner(self):
+        # Added 2026-12-16: Mark read makes an Unread or Review card read until the session has new activity.
+        entries = [{"lastActivityAt": NOW - H}, {"lastActivityAt": NOW - H - 1}, {"lastActivityAt": NOW - H + 0.5},
+                   {"lastActivityAt": "x"}, {"lastActivityAt": None}, {}, True, None]
+        states = ["unread", "review_ready", "asked", "stuck", "blocked", "working", "read"]
+        pairs = [(e, st) for e in entries for st in states]
+        js = ("console.log(JSON.stringify(DATA.map(function (p) {"
+              " var st = p[0] === null ? {} : {read: {local_a: p[0]}};"
+              " return markedRead({sessionId: 'local_a', state: p[1], lastActivityAt: %d}, st); })));" % (NOW - H))
+        got = run_page(js, pairs)
+        want = [scanner.marked_read("local_a", NOW - H, st, {} if e is None else {"read": {"local_a": e}})
+                for e, st in pairs]
+        self.assertEqual(got, want)
+        self.assertEqual(sum(want), 4)                      # two good entries times two markable states
+        self.assertEqual(scanner.MARKABLE, server.MARKABLE)
+
+    def test_apply_state_marked_read_goes_to_caught_up_or_stays_pinned(self):
+        raw = {"main": [card("local_m1", NOW - H)], "scheduled": [], "stale": [], "working": [], "error": None,
+               "quiet": [card("local_q1", NOW - H, "unread"), card("local_q2", NOW - 2 * H, "review_ready"),
+                         card("local_q3", NOW - 3 * H, "unread")],
+               "hidden": [dict(card("local_q4", NOW - 4 * H, "unread"), section="quiet", hiddenBy={"kind": "dismiss"})],
+               "caughtUp": [card("local_c1", NOW - 90 * 60_000, "read")]}
+        state = {"version": 1, "pinned": {"local_q2": {"at": NOW}},
+                 "hidden": {"local_q4": {"kind": "dismiss", "lastActivityAt": NOW - 4 * H, "at": NOW}},
+                 "read": {sid: {"lastActivityAt": NOW, "at": NOW} for sid in ("local_m1", "local_q1", "local_q2", "local_q4")}}
+        js = ("Date.now = function () { return %d; };"
+              "function ids(l) { return l.map(function (c) { return [c.sessionId, c.state, c.section || null]; }); }"
+              "var o = applyState(DATA.raw, DATA.state);"
+              "console.log(JSON.stringify({main: ids(o.main), quiet: ids(groupQuiet(o.quiet)), caughtUp: ids(o.caughtUp),"
+              " hidden: ids(o.hidden)}));" % NOW)
+        got = run_page(js, {"raw": raw, "state": state})
+        self.assertEqual(got, {
+            "main": [["local_m1", "asked", None]],                         # Needs you ignores the mark
+            "quiet": [["local_q3", "unread", None], ["local_q2", "read", None]],   # pinned: last, as read
+            "caughtUp": [["local_q1", "read", None], ["local_c1", "read", None]],
+            "hidden": [["local_q4", "read", "caughtUp"]]})                 # dismissed and read: Show again -> Caught up
+
+        # Folder pills (2026-12-02): same-folder rows in a section move together; worktrees join their folder.
     def test_folder_key(self):
         cases = ["gutenberg-writer", "gutenberg-writer (worktree)", "  my-blog  ", "", None, 42]
         got = run_page("console.log(JSON.stringify(DATA.map(function (r) { return folderKey({repo: r}); })));", cases)

@@ -686,7 +686,7 @@ a.btn { text-decoration: none; }
   // Hidden: the same rule as the scanner (handoff §5), so a Snooze or Dismiss shows at once instead of after
   // the next scan. A snooze never lasts more than 8 days; a dismiss ends when the session has newer activity.
   var SNOOZE_MAX_MS = 8 * 24 * 60 * 60 * 1000;
-  var RANK = { asked: 0, stuck: 1, blocked: 2, review_ready: 3, unread: 4, working: 5, read: 6 };
+  var RANK = { asked: 0, stuck: 1, blocked: 2, review_ready: 3, unread: 3, working: 5, read: 6 };
   var SECTION_KEYS = { main: 1, scheduled: 1, stale: 1, quiet: 1 };
   // Caught up (added 2026-11-17): the same rule as scanner.CAUGHT_UP_MS / CAUGHT_UP_MAX.
   var CAUGHT_UP_MS = 7 * 24 * 60 * 60 * 1000, CAUGHT_UP_MAX = 50;
@@ -696,6 +696,15 @@ a.btn { text-decoration: none; }
     var pinned = state && state.pinned;
     var e = pinned && typeof pinned === 'object' && typeof sid === 'string' ? own(pinned, sid) : null;
     return !!(e && typeof e === 'object');
+  }
+  // Mark read (added 2026-12-16): the same rule as scanner.marked_read. An Unread or Review card you marked read
+  // counts as read (Caught up, or the end of Quieter when pinned) until the session has new activity.
+  var MARKABLE = { unread: 1, review_ready: 1 };
+  function markedRead(card, state) {
+    var reads = state && state.read;
+    var e = reads && typeof reads === 'object' && typeof card.sessionId === 'string' ? own(reads, card.sessionId) : null;
+    return !!(own(MARKABLE, card.state) && e && typeof e === 'object' && num(e.lastActivityAt) !== null &&
+              num(card.lastActivityAt) !== null && card.lastActivityAt <= e.lastActivityAt);
   }
   function needList(d) { return d && !d.error ? d.main.concat(d.scheduled) : []; }
   function hiddenBy(card, state, now) {
@@ -739,6 +748,7 @@ a.btn { text-decoration: none; }
     entries.forEach(function (pair) {
       var c = {};
       for (var f in pair[0]) if (f !== 'pinned') c[f] = pair[0][f];
+      if (markedRead(c, state)) c.state = 'read';
       if (isPinned(c.sessionId, state)) { c.pinned = true; out[pair[1]].push(c); return; }
       // An unpinned session you've read goes to Caught up for a week, as the next scan would; dismissed
       // (added 2026-11-18), to Hidden until it has new activity.
@@ -945,8 +955,8 @@ a.btn { text-decoration: none; }
   announcer.setAttribute('role', 'status');
   announcer.setAttribute('aria-live', 'polite');
   document.body.appendChild(announcer);
-  function showToast(text, undoSid) {
-    S.toast = { text: text, undo: undoSid || null };
+  function showToast(text, undoSid, undoAction) {
+    S.toast = { text: text, undo: undoSid || null, undoAction: undoAction || 'restore' };
     announcer.textContent = '';
     setTimeout(function () { announcer.textContent = text + (undoSid ? '. Undo with Command Z.' : ''); }, 50);
     holdToast(false);
@@ -1025,22 +1035,24 @@ a.btn { text-decoration: none; }
     var i = ids.indexOf(sid);
     var next = i < 0 ? null : (ids[i + 1] || ids[i - 1] || null);
     var body = action === 'snooze' ? { action: 'snooze', sessionId: sid, until: until }
-                                   : { action: 'dismiss', sessionId: sid, lastActivityAt: card.lastActivityAt };
+                                   : { action: action, sessionId: sid, lastActivityAt: card.lastActivityAt };
     var back = S.menu ? S.menuReturn : (action === 'dismiss' ? 'dismiss' : null);
     S.menu = null;
     post(body).then(function () {
-      // Focus moves to the next session (handoff §9); with none left, to the Hidden row it went to.
-      var land = next ? 'row:' + next : 'arch:hidden';
-      showToast(text, sid);
-      S.selected = S.layout === 'desktop' ? next : null;
+      // Focus moves to the next session (handoff §9); with none left, to the Hidden row it went to. A pinned
+      // card marked read stays listed (at the end of Quieter): focus stays on it. Its Undo marks it unread.
+      var still = action === 'read' && byId(view(), sid) ? sid : null;
+      var land = still ? 'row:' + still : next ? 'row:' + next : action === 'read' ? null : 'arch:hidden';
+      showToast(text, sid, action === 'read' ? 'unread' : 'restore');
+      S.selected = S.layout === 'desktop' ? (still || next) : null;
       S.sheet = false; S.phoneView = 'list';
       S.focusNext = land;
       render();
     }, function () { S.focusNext = back; saveFailed(); });
   }
-  function restore(sid, fromToast) {
+  function restore(sid, fromToast, action) {
     if (S.busy) return;
-    post({ action: 'restore', sessionId: sid }).then(function () {
+    post({ action: action || 'restore', sessionId: sid }).then(function () {
       S.toast = null; clearTimeout(toastTimer);
       if (fromToast) { S.selected = S.layout === 'desktop' ? sid : null; S.focusNext = 'row:' + sid; }
       else S.focusNext = 'arch:hidden';
@@ -1093,7 +1105,7 @@ a.btn { text-decoration: none; }
     m.style.left = left + 'px';
     m.style.top = top + 'px';
   }
-  // The letter that runs a menu item while its menu is open (menuKeys): P pins or unpins, D dismisses.
+  // The letter that runs a menu item while its menu is open (menuKeys): P pins or unpins, D dismisses, R marks read.
   function keyHint(letter) { return h('kbd', { class: 'menu-key', 'aria-hidden': 'true', text: letter }); }
   function menuItems(card, withDismiss) {
     var now = Date.now();
@@ -1105,12 +1117,19 @@ a.btn { text-decoration: none; }
     var dismissItem = h('button', { class: 'menu-item', type: 'button', role: 'menuitem', 'data-key': 'menu:dismiss', 'aria-keyshortcuts': 'D',
                                     onclick: function () { act(card, 'dismiss', null, 'Dismissed until it changes'); } },
       [icon('eyeoff'), 'Dismiss', keyHint('D')]);
-    // A pinned card has only Unpin; a working or caught-up (read) one Pin and Dismiss (no Snooze). Dismiss on
+    // Mark read (added 2026-12-16): on Unread and Review cards, pinned or not, until the session changes.
+    var readItem = own(MARKABLE, card.state)
+      ? h('button', { class: 'menu-item', type: 'button', role: 'menuitem', 'data-key': 'menu:read', 'aria-keyshortcuts': 'R',
+                      onclick: function () { act(card, 'read', null, 'Marked read until it changes'); } },
+          [icon('read'), 'Mark read', keyHint('R')])
+      : null;
+    // A pinned card has Unpin (and Mark read); a working or caught-up (read) one Pin and Dismiss (no Snooze). Dismiss on
     // a working card (added 2026-11-21) overrides a session that only looks busy, until it has new activity.
-    if (pinned) return [pinItem];
+    if (pinned) return readItem ? [pinItem, readItem] : [pinItem];
     if (card.state === 'working' || card.state === 'read') return withDismiss ? [pinItem, dismissItem] : [pinItem];
     var items = [
       pinItem,
+      readItem,
       h('button', { class: 'menu-item', type: 'button', role: 'menuitem', 'data-key': 'menu:1h',
                     onclick: function () { act(card, 'snooze', hour, 'Snoozed until ' + clock(hour)); } },
         [icon('clock'), 'Snooze 1 hour (back at ' + clock(hour) + ')']),
@@ -1119,7 +1138,7 @@ a.btn { text-decoration: none; }
         [icon('sunrise'), 'Snooze until tomorrow 9:00'])
     ];
     if (withDismiss) items.push(dismissItem);
-    return items;
+    return items.filter(Boolean);
   }
 
   // ---------- New session (added 2026-11-16) ----------
@@ -1559,7 +1578,7 @@ a.btn { text-decoration: none; }
                       onfocusin: function () { holdToast(true); }, onfocusout: function () { holdToast(false); } }, [
       h('span', { text: S.toast.text }),
       S.toast.undo ? h('button', { class: 'toast-btn', type: 'button', 'data-key': 'undo',
-                                   onclick: function () { restore(S.toast.undo, true); } }, ['Undo']) : null
+                                   onclick: function () { restore(S.toast.undo, true, S.toast.undoAction); } }, ['Undo']) : null
     ]);
   }
 
@@ -1753,9 +1772,10 @@ a.btn { text-decoration: none; }
     else if (e.key === 'End') j = items.length - 1;
     else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(true); return; }
     else if (e.key === 'Tab') { S.menu = null; S.focusNext = S.menuReturn; e.preventDefault(); render(); return; }
-    else if (!e.metaKey && !e.ctrlKey && !e.altKey && /^[pd]$/i.test(e.key)) {
-      // P and D run Pin / Unpin and Dismiss; a menu without that item (a pinned card has no Dismiss) ignores the key.
-      var hit = e.currentTarget.querySelector('[data-key="menu:' + (/p/i.test(e.key) ? 'pin' : 'dismiss') + '"]');
+    else if (!e.metaKey && !e.ctrlKey && !e.altKey && /^[pdr]$/i.test(e.key)) {
+      // P, D and R run Pin / Unpin, Dismiss and Mark read; a menu without that item (a pinned card has no
+      // Dismiss) ignores the key.
+      var hit = e.currentTarget.querySelector('[data-key="menu:' + ({ p: 'pin', d: 'dismiss', r: 'read' })[e.key.toLowerCase()] + '"]');
       if (hit) { e.preventDefault(); hit.click(); }
       return;
     }
@@ -1779,7 +1799,7 @@ a.btn { text-decoration: none; }
     if ((e.metaKey || e.ctrlKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z') && S.toast && S.toast.undo &&
         !(e.target && e.target.closest && e.target.closest('input, textarea, [contenteditable]'))) {
       e.preventDefault();
-      restore(S.toast.undo, true);
+      restore(S.toast.undo, true, S.toast.undoAction);
     }
   });
   document.addEventListener('keydown', function (e) {
