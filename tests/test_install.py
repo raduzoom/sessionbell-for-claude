@@ -36,7 +36,7 @@ class InstallTests(unittest.TestCase):
         for label, script in zip(LABELS, ("scanner.py", "server.py")):
             p = self.plists[label]
             self.assertEqual(p["Label"], label)
-            self.assertEqual(p["ProgramArguments"], ["/usr/bin/python3", "-I", os.path.join(HERE, script)])
+            self.assertEqual(p["ProgramArguments"][:3], ["/usr/bin/python3", "-I", os.path.join(HERE, script)])
             self.assertEqual(p["WorkingDirectory"], HERE)
             self.assertTrue(p["RunAtLoad"])
             self.assertEqual(p["LimitLoadToSessionType"], "Aqua")      # a GUI login: banners can show
@@ -46,13 +46,18 @@ class InstallTests(unittest.TestCase):
         with open(os.path.join(HERE, "config.json"), encoding="utf-8") as f:
             every = json.load(f)["scanEverySeconds"]
         self.assertTrue(5 <= every <= 120)
-        self.assertEqual(p["StartInterval"], every)
-        self.assertNotIn("KeepAlive", p)
+        # One scanner that stays running and scans every N s (2026-12-19); before, launchd started a new one
+        # every N s with StartInterval.
+        self.assertEqual(p["ProgramArguments"][3:], ["--every", str(every)])
+        self.assertTrue(p["KeepAlive"])
+        self.assertNotIn("StartInterval", p)
+        self.assertEqual(p["ProcessType"], "Background")
 
     def test_server_kept_alive(self):
         p = self.plists[LABELS[1]]
         self.assertTrue(p["KeepAlive"])
         self.assertNotIn("StartInterval", p)
+        self.assertEqual(p["ProgramArguments"][3:], [])
 
     def test_logs_under_data(self):
         for label, name in zip(LABELS, ("scanner", "server")):

@@ -1163,5 +1163,355 @@ class CliTests(TempDir):
         self.assertNotIn("/work/tools/sub", out.split("no rule")[-1])
 
 
+# Running every N seconds (added 2026-12-19) ----------------------------------------------------
+# One long-running scanner reuses what it read: a file is parsed again only when it changes. Before,
+# launchd started a new scanner every 10 s, which parsed every session file (55 MB) each time.
+
+class StopLoop(BaseException):
+    """Ends a --every loop in tests (BaseException, so the loop's own safety net doesn't catch it)."""
+
+
+class Counting:
+    """Wraps a function and counts calls whose first argument (or its .name) matches."""
+
+    def __init__(self, func, match=lambda first: True):
+        self.func, self.match, self.calls = func, match, 0
+
+    def __call__(self, *args, **kwargs):
+        first = args[0] if args else None
+        if self.match(getattr(first, "name", first)):
+            self.calls += 1
+        return self.func(*args, **kwargs)
+
+
+class BigValueTests(TempDir):
+    """A changed session file usually keeps its ~600 KB remoteMcpServersConfig text; it is then cut out before
+    parsing instead of parsed and dropped (added 2026-12-19)."""
+
+    TRICKY = {"servers": [{"name": "a \"quoted\" } ] { [ name ✓ 😀", "url": "https://example.invalid/{x}"},
+                          {"nested": {"remoteMcpServersConfig": "inner", "n": [1, 2.5, None, True]}}],
+              "text": "\"remoteMcpServersConfig\": not a key \\"}
+
+    def setUp(self):
+        super().setUp()
+        self.known = {}
+        self.decodes = 0
+        real = scanner._DECODER
+
+        test = self
+
+        class CountingDecoder:
+            def raw_decode(self, s, idx=0):
+                test.decodes += 1
+                return real.raw_decode(s, idx)
+
+        scanner._DECODER = CountingDecoder()
+        self.addCleanup(setattr, scanner, "_DECODER", real)
+
+    def check(self, s):
+        """_read_session with the per-file memory gives what a plain read gives. Written as raw UTF-8 (the app
+        writes non-ASCII as is), so byte and character offsets differ."""
+        path = self.path("sessions", "acct", "org", s["sessionId"] + ".json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(dict(s, note="é ü — 中文"), f, ensure_ascii=False)
+        plain = scanner._read_session(path)
+        self.assertEqual(scanner._read_session(path, self.known), plain)
+        return plain
+
+    def test_same_result_as_a_plain_read(self):
+        for title in ("First", "Second, a longer title", "Third"):
+            s = self.check(asked(title=title, remoteMcpServersConfig=self.TRICKY, promptAppendSnapshot="p"))
+            self.assertEqual(s["title"], title)
+            self.assertNotIn("remoteMcpServersConfig", s)
+        self.assertEqual(self.decodes, 1)                  # its end was learned once, then reused
+
+    def test_a_changed_value_is_learned_again(self):
+        self.check(asked(remoteMcpServersConfig={"a": 1}))
+        self.check(asked(remoteMcpServersConfig={"a": 1, "b": [2]}))
+        self.check(asked(remoteMcpServersConfig={"a": 2}))
+        self.assertEqual(self.decodes, 3)
+
+    def test_files_without_it_or_with_a_plain_value(self):
+        self.check(asked())
+        self.check(asked(remoteMcpServersConfig=None))
+        self.check(asked(remoteMcpServersConfig="text"))
+        self.assertEqual(self.decodes, 0)
+
+    def test_each_file_remembers_its_own(self):
+        a = self.check(asked(sid="local_a", remoteMcpServersConfig={"a": 1}))
+        b = self.check(asked(sid="local_b", remoteMcpServersConfig={"b": 22}))
+        self.assertEqual((a["sessionId"], b["sessionId"]), ("local_a", "local_b"))
+        self.assertEqual(len(self.known), 2)
+
+    def test_broken_file_is_still_unreadable(self):
+        path = self.write("sessions/acct/org/local_bad.json", '{"remoteMcpServersConfig": {"a": 1}, "title": ')
+        self.assertIsNone(scanner._read_session(path, self.known))
+
+
+class FileMemoTests(TempDir):
+    def setUp(self):
+        super().setUp()
+        self.memo = scanner.FileMemo()
+        self.loads = Counting(scanner._read_session)
+        original = scanner._read_session
+        scanner._read_session = self.loads
+        self.addCleanup(setattr, scanner, "_read_session", original)
+
+    def read(self):
+        """One scan's read; prune() ends the scan, as the --every loop does."""
+        result = scanner.read_sessions(self.path("sessions"), self.memo)
+        self.memo.prune()
+        return result
+
+    def test_unchanged_file_is_parsed_once(self):
+        self.write_session(asked())
+        first = self.read()
+        self.assertEqual(self.read(), first)
+        self.assertEqual(self.loads.calls, 1)
+
+    def test_changed_file_is_read_again(self):
+        self.write_session(asked(title="Before"))
+        self.read()
+        self.write_session(asked(title="After, longer"))
+        self.assertEqual(self.read()[0][0]["title"], "After, longer")
+        self.assertEqual(self.loads.calls, 2)
+
+    def test_unreadable_file_counts_as_a_problem_until_it_changes(self):
+        self.write("sessions/acct/org/local_x.json", "garbage")
+        self.assertEqual(self.read(), ([], 1, 1))
+        self.assertEqual(self.read(), ([], 1, 1))
+        self.write_session(asked(sid="local_x"))
+        self.assertEqual(len(self.read()[0]), 1)
+
+    def test_big_unused_fields_are_dropped(self):
+        # remoteMcpServersConfig alone was 55.8 MB of the 55.7 MB read each scan (93 files, 2026-12-19).
+        self.write_session(asked(remoteMcpServersConfig={"x": "y" * 1000}, promptAppendSnapshot="z",
+                                 enabledMcpTools=["a"], toolSurfaceSnapshot={}))
+        for memo in (None, self.memo):
+            s = scanner.read_sessions(self.path("sessions"), memo)[0][0]
+            for key in scanner.UNUSED_KEYS:
+                self.assertNotIn(key, s)
+            self.assertEqual(s["title"], "A session")
+
+    def test_sessions_are_copies(self):
+        # attach_asks and the others add fields; those must not stick to the remembered file.
+        self.write_session(asked())
+        self.read()[0][0]["askFromTranscript"] = "Old question"
+        self.assertNotIn("askFromTranscript", self.read()[0][0])
+
+    def test_prune_forgets_files_not_asked_for(self):
+        path = self.write_session(asked())
+        self.read()
+        os.remove(path)
+        self.read()
+        self.assertEqual(self.memo.entries, {})
+
+    def test_a_file_is_checked_once_per_scan(self):
+        self.write_session(asked(title="Before"))
+        scanner.read_sessions(self.path("sessions"), self.memo)
+        self.write_session(asked(title="After, longer"))
+        self.assertEqual(scanner.read_sessions(self.path("sessions"), self.memo)[0][0]["title"], "Before")
+        self.memo.prune()
+        self.assertEqual(self.read()[0][0]["title"], "After, longer")
+
+    def test_transcript_ask_reused_until_the_transcript_changes(self):
+        s = asked_in_transcript(title="Made-up title")
+        path = self.write(os.path.join("projects", "-work-tools", CLI_ID + ".jsonl"),
+                          json.dumps(wrap_entry(ask="Ship it?")) + "\n")
+        asks = Counting(scanner.transcript_ask)
+        original = scanner.transcript_ask
+        scanner.transcript_ask = asks
+        self.addCleanup(setattr, scanner, "transcript_ask", original)
+        for _ in range(2):
+            copy = dict(s)
+            scanner.attach_asks([copy], self.path("projects"), self.memo)
+            self.memo.prune()
+            self.assertEqual(copy["askFromTranscript"], "Ship it?")
+        self.assertEqual(asks.calls, 1)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(prompt("Yes")) + "\n")
+        copy = dict(s)
+        scanner.attach_asks([copy], self.path("projects"), self.memo)
+        self.assertNotIn("askFromTranscript", copy)
+        self.assertEqual(asks.calls, 2)
+
+    def test_transcript_doing_reused_until_the_transcript_changes(self):
+        s = session(cliSessionId=CLI_ID, lastTurnEdgeAt=NOW - MIN, last=NOW - MIN)
+        self.write(os.path.join("projects", "-work-tools", CLI_ID + ".jsonl"),
+                   json.dumps(prompt("Fix the build")) + "\n")
+        doing = Counting(scanner.transcript_doing)
+        original = scanner.transcript_doing
+        scanner.transcript_doing = doing
+        self.addCleanup(setattr, scanner, "transcript_doing", original)
+        for _ in range(2):
+            copy = dict(s)
+            scanner.attach_doing([copy], self.path("projects"), NOW, self.memo)
+            self.memo.prune()
+            self.assertEqual(copy["doingFromTranscript"], "Fix the build")
+        self.assertEqual(doing.calls, 1)
+
+    def test_find_matches_glob_as_folders_change(self):
+        projects = self.path("projects")
+        os.makedirs(projects)
+        self.write("projects/a-file", "x")                    # a file among the folders
+        name = CLI_ID + ".jsonl"
+
+        def both():
+            plain = sorted(scanner._find(projects, name))
+            self.assertEqual(sorted(scanner._find(projects, name, self.memo)), plain)
+            self.memo.prune()
+            return plain
+
+        self.assertEqual(both(), [])
+        self.write(os.path.join("projects", "-work-tools", "other.jsonl"), "{}\n")
+        self.assertEqual(both(), [])
+        self.write(os.path.join("projects", "-work-tools", name), "{}\n")   # new file in a known folder
+        self.write(os.path.join("projects", "-work-new", name), "{}\n")     # a new folder
+        self.write(os.path.join("projects", ".hidden", name), "{}\n")       # glob's * skips it
+        self.assertEqual(len(both()), 2)
+        os.remove(self.path("projects", "-work-tools", name))
+        self.assertEqual(len(both()), 1)
+
+    def test_new_subagent_found_on_the_next_scan(self):
+        base = os.path.join("projects", "-work-tools", CLI_ID, "subagents")
+        self.write(os.path.join(base, "agent-a.meta.json"), json.dumps({"finished": True}))
+        self.write(os.path.join(base, "agent-a.jsonl"), "{}\n")
+        self.assertIsNone(scanner.subagent_activity(CLI_ID, self.path("projects"), NOW, self.memo))
+        self.memo.prune()
+        meta = self.write(os.path.join(base, "agent-b.meta.json"), json.dumps({}))
+        jsonl = self.write(os.path.join(base, "agent-b.jsonl"), "{}\n")
+        for p in (meta, jsonl):
+            os.utime(p, ((NOW - MIN) / 1000, (NOW - MIN) / 1000))
+        plain = scanner.subagent_activity(CLI_ID, self.path("projects"), NOW)
+        self.assertAlmostEqual(plain, NOW - MIN, delta=1000)
+        self.assertEqual(scanner.subagent_activity(CLI_ID, self.path("projects"), NOW, self.memo), plain)
+
+    def test_subagent_files_read_once_while_unchanged(self):
+        base = os.path.join("projects", "-work-tools", CLI_ID, "subagents", "agent-a")
+        meta = self.write(base + ".meta.json", json.dumps({"agentType": "general-purpose"}))
+        jsonl = self.write(base + ".jsonl", "{}\n")
+        for p in (meta, jsonl):
+            os.utime(p, ((NOW - MIN) / 1000, (NOW - MIN) / 1000))
+        stopped = Counting(scanner._was_stopped)
+        original = scanner._was_stopped
+        scanner._was_stopped = stopped
+        self.addCleanup(setattr, scanner, "_was_stopped", original)
+        for _ in range(2):
+            at = scanner.subagent_activity(CLI_ID, self.path("projects"), NOW, self.memo)
+            self.memo.prune()
+            self.assertAlmostEqual(at, NOW - MIN, delta=1000)
+        self.assertEqual(stopped.calls, 1)
+
+
+class EveryTests(TempDir):
+    def setUp(self):
+        super().setUp()
+        self.projects = self.write("projects.json", {"projects": MENU, "default": "other", "rules": []})
+        self.out = self.path("status.json")
+
+    run_cli = CliTests.run_cli
+
+    def run_every(self, ticks, every="10", on_sleep=None):
+        """Runs main with --every until the given number of sleeps; returns (code or None, stderr, sleeps)."""
+        sleeps = []
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            if on_sleep:
+                on_sleep(len(sleeps))
+            if len(sleeps) >= ticks:
+                raise StopLoop
+
+        original = scanner.time.sleep
+        scanner.time.sleep = fake_sleep
+        self.addCleanup(setattr, scanner.time, "sleep", original)
+        try:
+            code, _, err = self.run_cli("--every", every)
+        except StopLoop:
+            code, err = None, ""
+        return code, err, sleeps
+
+    def test_scans_each_tick_and_parses_unchanged_files_once(self):
+        self.write_session(asked())
+        loads = Counting(scanner._read_session)
+        original = scanner._read_session
+        scanner._read_session = loads
+        self.addCleanup(setattr, scanner, "_read_session", original)
+
+        def change_on_second(n):
+            if n == 2:
+                self.write_session(asked(title="A newer, longer title"))
+
+        _, _, sleeps = self.run_every(3, on_sleep=change_on_second)
+        self.assertEqual(len(sleeps), 3)
+        self.assertEqual(loads.calls, 2)
+        for seconds in sleeps:
+            self.assertTrue(0 <= seconds <= 10)
+        with open(self.out, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["main"][0]["title"], "A newer, longer title")
+
+    def test_new_question_notifies_once(self):
+        # The loop remembers the status it wrote instead of reading it back; banners must still come once.
+        self.write_session(blocked(sid="local_other"))
+        sent = []
+        old = scanner._osascript
+        scanner._osascript = lambda title, body: sent.append(body)
+        self.addCleanup(setattr, scanner, "_osascript", old)
+        reads = Counting(scanner.load_previous)
+        original = scanner.load_previous
+        scanner.load_previous = reads
+        self.addCleanup(setattr, scanner, "load_previous", original)
+
+        def ask_on_first(n):
+            if n == 1:
+                self.write_session(asked(title="Made-up question session"))
+
+        self.run_every(4, on_sleep=ask_on_first)
+        self.assertEqual(sent, ["Made-up question session"])
+        self.assertEqual(reads.calls, 1)
+
+    def test_write_is_unchanged(self):
+        # dumps instead of dump: the same bytes as before.
+        status = {"title": "Made-up \U0001F600 \ud83d", "n": [1, 2], "x": None}
+        path = self.path("w.json")
+        scanner.write_status(status, path)
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), json.dumps(status, ensure_ascii=True, separators=(",", ":")))
+
+    def test_a_failing_tick_doesnt_stop_the_loop(self):
+        self.write_session(asked())
+        real = scanner.write_status
+        calls = []
+
+        def flaky(status, path):
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError("disk full")
+            real(status, path)
+
+        scanner.write_status = flaky
+        self.addCleanup(setattr, scanner, "write_status", real)
+        self.run_every(2)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(os.path.isfile(self.out))
+
+    def test_stops_when_its_code_changes(self):
+        # launchd's KeepAlive starts it again, so an edit to scanner.py takes effect within one tick.
+        code_file = self.write("scanner-copy.py", "# made-up")
+        original = scanner.CODE_PATH
+        scanner.CODE_PATH = code_file
+        self.addCleanup(setattr, scanner, "CODE_PATH", original)
+        self.write_session(asked())
+
+        def edit(n):
+            with open(code_file, "a", encoding="utf-8") as f:
+                f.write("# edited\n")
+
+        code, _, sleeps = self.run_every(5, on_sleep=edit)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(sleeps), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,6 @@
 #!/bin/bash
-# Sessionbell: start the scanner (every scanEverySeconds from config.json) and the server (always on) at login.
+# Sessionbell: start the scanner (always on, scanning every scanEverySeconds from config.json) and the server
+# (always on) at login.
 #
 #   ./install.sh                     write both LaunchAgents to ~/Library/LaunchAgents and load them
 #   ./install.sh --dry-run <folder>  only write and lint the plists into <folder> (loads nothing)
@@ -47,15 +48,17 @@ try:
         print("config.json: scanEverySeconds must be a whole number from 5 to 120; using 10.", file=sys.stderr)
 except (OSError, ValueError, AttributeError):
     print("config.json is missing or unreadable; scanning every 10 s.", file=sys.stderr)
-common = {"WorkingDirectory": here, "RunAtLoad": True, "LimitLoadToSessionType": "Aqua"}
+common = {"WorkingDirectory": here, "RunAtLoad": True, "LimitLoadToSessionType": "Aqua", "KeepAlive": True}
+# The scanner stays running and scans every N s, reading only files that changed (2026-12-19). Before, launchd
+# started a new scanner every N s (StartInterval), which parsed all session files each time.
 agents = {
-    "scanner": dict(common, StartInterval=every, ProcessType="Background"),
-    "server": dict(common, KeepAlive=True),
+    "scanner": (dict(common, ProcessType="Background"), ["--every", str(every)]),
+    "server": (common, []),
 }
-for name, extra in agents.items():
+for name, (extra, args) in agents.items():
     label = prefix + "." + name
     plist = dict(extra, Label=label,
-                 ProgramArguments=[py, "-I", os.path.join(here, name + ".py")],
+                 ProgramArguments=[py, "-I", os.path.join(here, name + ".py")] + args,
                  StandardOutPath=os.path.join(logs, name + ".log"),
                  StandardErrorPath=os.path.join(logs, name + ".log"))
     with open(os.path.join(dest, label + ".plist"), "wb") as f:

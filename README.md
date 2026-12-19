@@ -72,8 +72,8 @@ git clone https://github.com/raduzoom/sessionbell-for-claude.git
 cd sessionbell-for-claude && ./install.sh
 ```
 
-`install.sh` adds two LaunchAgents: the scanner runs every 10 seconds, and the server stays on. Both start
-at login. Then open <http://127.0.0.1:8790>.
+`install.sh` adds two LaunchAgents that start at login and stay on: the scanner, which checks every 10
+seconds and re-reads only files that changed, and the server. Then open <http://127.0.0.1:8790>.
 
 To check that both agents are running (each line shows a process id and a last exit status of `0`):
 
@@ -81,8 +81,9 @@ To check that both agents are running (each line shows a process id and a last e
 launchctl list | grep sessionbell
 ```
 
-`install.sh` is safe to run again. Run it after you change `scanEverySeconds`. After you update the code,
-restart the server so it loads the new version:
+`install.sh` is safe to run again. Run it after you change `scanEverySeconds`, and once after updating from
+a version older than 2026-12-19 (the scanner used to start anew every 10 seconds). After you update the
+code, restart the server so it loads the new version (the scanner reloads by itself):
 
 ```bash
 launchctl kickstart -k gui/$(id -u)/local.sessionbell.server
@@ -207,7 +208,7 @@ python3 scanner.py --print
 
 | Key | Default | What it does |
 |---|---|---|
-| `scanEverySeconds` | `10` | How often the scanner runs (5–120). Run `./install.sh` again after changing it. |
+| `scanEverySeconds` | `10` | How often the scanner checks (5–120). Run `./install.sh` again after changing it. |
 | `pageRefreshSeconds` | `5` | How often the page re-reads the list (2–300). Reload the page. |
 | `replyEnabled` | `false` | Shows the reply box. See below. Reload the page. |
 

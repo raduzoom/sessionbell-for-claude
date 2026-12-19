@@ -10,6 +10,7 @@ every display reads. Behaviour follows handoff/handoff.html §3, §5 and §6.
 
     python3 scanner.py --no-notify  no banners for new questions
     python3 scanner.py --notify-test  send one made-up banner and exit
+    python3 scanner.py --every 10   keep running, scanning every 10 s (the login agent runs it so)
 
 Python 3.9+, standard library only. It never writes to the app's folder. It shows a banner (title only)
 when a session asks a new question (handoff §7).
@@ -25,8 +26,10 @@ import re
 import sys
 import tempfile
 import time
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+CODE_PATH = os.path.abspath(__file__)   # a --every loop stops when this file changes, so launchd starts the new code
 SESSIONS_DIR = os.path.expanduser("~/Library/Application Support/Claude/claude-code-sessions")
 # The app no longer saves the next-step question (turnWrapUp.needsUser); only the CLI transcript has it.
 TRANSCRIPTS_DIR = os.path.expanduser("~/.claude/projects")
@@ -225,19 +228,142 @@ def _usable(s):
             and _number(s.get("lastActivityAt")) and (task is None or isinstance(task, str)))
 
 
-def read_sessions(sessions_dir):
-    """Return (sessions, problems, total) for every <account>/<org>/local_*.json file."""
+class FileMemo:
+    """What a scan worked out from a file, reused while the file keeps its time, size and inode (added
+    2026-12-19 for the --every loop). prune() forgets what the last scan didn't ask for."""
+
+    def __init__(self):
+        self.entries, self.used = {}, set()
+        self.big_values = {}      # for _parse_session: a few numbers per session file
+
+    def get(self, kind, path, compute):
+        if (kind, path) in self.used and (kind, path) in self.entries:
+            return self.entries[(kind, path)][1]          # already checked in this scan
+        try:
+            st = os.stat(path)
+        except OSError:
+            return compute()
+        # Taken before compute: a file written meanwhile gets a new key, so the next scan reads it again.
+        key = (st.st_mtime_ns, st.st_size, st.st_ino)
+        self.used.add((kind, path))
+        hit = self.entries.get((kind, path))
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        value = compute()
+        self.entries[(kind, path)] = (key, value)
+        return value
+
+    def put(self, kind, path, value):
+        """Remember value for the file as it is now (a file this scan just wrote)."""
+        try:
+            st = os.stat(path)
+        except OSError:
+            return
+        self.entries[(kind, path)] = ((st.st_mtime_ns, st.st_size, st.st_ino), value)
+        self.used.add((kind, path))
+
+    def prune(self):
+        self.entries = {k: v for k, v in self.entries.items() if k in self.used}
+        self.used = set()
+
+
+def _memo(memo, kind, path, compute):
+    return compute() if memo is None or path is None else memo.get(kind, path, compute)
+
+
+def _find(transcripts_dir, name, memo=None):
+    """glob's <transcripts_dir>/*/<name>. With a memo, from an index of the folders' listings: glob checked
+    every project folder for each session, about 2,800 lstat calls a scan."""
+    if memo is None:
+        return glob.glob(os.path.join(glob.escape(transcripts_dir), "*", glob.escape(name)))
+    return list(_index(transcripts_dir, memo).get(name, ()))
+
+
+def _index(transcripts_dir, memo):
+    """{name: [<transcripts_dir>/<folder>/<name>, ...]} over the project folders. Each folder is checked once
+    a scan, and the index is rebuilt only when one was listed again (an entry was added or removed)."""
+    key = ("index", transcripts_dir)
+    if key in memo.used:
+        return memo.entries[key][1]
+    listings = []
+    try:
+        folders = memo.get("listing", transcripts_dir, lambda: sorted(os.listdir(transcripts_dir)))
+    except OSError:
+        folders = []
+    for folder in folders:
+        if folder.startswith("."):                        # glob's * skips hidden names
+            continue
+        path = os.path.join(transcripts_dir, folder)
+        try:
+            listings.append((path, memo.get("listing", path, lambda: frozenset(os.listdir(path)))))
+        except OSError:                                   # a file, or gone
+            continue
+    old = memo.entries.get(key)
+    if old is None or len(old[0]) != len(listings) or any(
+            a[0] != b[0] or a[1] is not b[1] for a, b in zip(old[0], listings)):
+        index = {}
+        for path, names in listings:
+            for name in names:
+                index.setdefault(name, []).append(os.path.join(path, name))
+        memo.entries[key] = (listings, index)
+    memo.used.add(key)
+    return memo.entries[key][1]
+
+
+# Fields the scanner never reads that make up nearly all of each session file: on 2026-12-19, 93 files held
+# 55.7 MB, almost all of it remoteMcpServersConfig. Dropped once read, so the memo holds little.
+UNUSED_KEYS = ("remoteMcpServersConfig", "promptAppendSnapshot", "enabledMcpTools", "toolSurfaceSnapshot")
+
+
+BIG_KEY = b'"remoteMcpServersConfig":'
+_DECODER = json.JSONDecoder()
+_SPACE = re.compile(rb"[ \t\n\r]*")
+
+
+def _parse_session(data, path, known):
+    """json.loads(data), from the file's UTF-8 bytes. With known ({path: (length, crc32)} of the file's
+    remoteMcpServersConfig bytes last time), a value that hasn't changed is cut out unparsed: a file is
+    rewritten often, its ~600 KB value rarely (26 versions in 98 files on 2026-12-19)."""
+    start = data.find(BIG_KEY) if known is not None else -1
+    if start < 0:
+        return json.loads(data)
+    start = _SPACE.match(data, start + len(BIG_KEY)).end()
+    length, crc = known.get(path, (0, None))
+    if not (length and zlib.crc32(memoryview(data)[start:start + length]) == crc):
+        if data[start:start + 1] not in (b"{", b"["):     # only these end where their text says
+            return json.loads(data)
+        text = data.decode("utf-8")
+        at = len(data[:start].decode("utf-8"))            # the same place, counted in characters
+        length = len(text[at:_DECODER.raw_decode(text, at)[1]].encode("utf-8"))
+        known[path] = (length, zlib.crc32(memoryview(data)[start:start + length]))
+    try:
+        return json.loads(data[:start] + b"null" + data[start + length:])
+    except ValueError:
+        return json.loads(data)
+
+
+def _read_session(path, known=None):
+    """The file's fields without UNUSED_KEYS, or None when it can't be read."""
+    try:
+        with open(path, "rb") as f:
+            s = _parse_session(f.read(), path, known)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    if isinstance(s, dict):
+        for key in UNUSED_KEYS:
+            s.pop(key, None)
+    return s
+
+
+def read_sessions(sessions_dir, memo=None):
+    """Return (sessions, problems, total) for every <account>/<org>/local_*.json file. With a memo, a file
+    is parsed again only when it changes; each session is a fresh copy, since later steps add fields."""
     paths = sorted(glob.glob(os.path.join(glob.escape(sessions_dir), "*", "*", "local_*.json")))
     sessions, problems = [], 0
     for p in paths:
-        try:
-            with open(p, encoding="utf-8") as f:
-                s = json.load(f)
-        except (OSError, ValueError, UnicodeDecodeError):
-            problems += 1
-            continue
+        s = _memo(memo, "session", p, lambda p=p: _read_session(p, memo and memo.big_values))
         if _usable(s):
-            sessions.append(s)
+            sessions.append(dict(s))
         else:
             problems += 1
     return sessions, problems, len(paths)
@@ -316,18 +442,26 @@ def _is_reply(entry, content):
         isinstance(b, dict) and b.get("type") == "text" for b in content))
 
 
+def _transcript_path(cli_id, transcripts_dir, memo=None):
+    """The newest <project folder>/<cli_id>.jsonl, or None."""
+    if not isinstance(cli_id, str) or not CLI_ID.fullmatch(cli_id):
+        return None
+    paths = _find(transcripts_dir, cli_id + ".jsonl", memo)
+    try:
+        return max(paths, key=os.path.getmtime) if paths else None
+    except OSError:
+        return None
+
+
 def _transcript_entries(cli_id, transcripts_dir, tail=None, whole=None, plan_only_big=False):
     """The CLI transcript's last `tail` bytes (TRANSCRIPT_TAIL when None) as (entry, content) pairs, main
     thread only. `whole`, a list, gets True appended when those bytes were the whole file. With
     `plan_only_big`, lines over BIG_LINE are skipped unless they name a plan tool."""
     tail = TRANSCRIPT_TAIL if tail is None else tail
-    if not isinstance(cli_id, str) or not CLI_ID.fullmatch(cli_id):
-        return
-    paths = glob.glob(os.path.join(glob.escape(transcripts_dir), "*", cli_id + ".jsonl"))
-    if not paths:
+    path = _transcript_path(cli_id, transcripts_dir)
+    if path is None:
         return
     try:
-        path = max(paths, key=os.path.getmtime)
         with open(path, "rb") as f:
             size = f.seek(0, os.SEEK_END)
             f.seek(max(0, size - tail))
@@ -365,13 +499,15 @@ def transcript_ask(cli_id, transcripts_dir):
     return ask
 
 
-def attach_asks(sessions, transcripts_dir):
+def attach_asks(sessions, transcripts_dir, memo=None):
     """Set askFromTranscript on finished, unarchived sessions whose latest wrap-up asks you something."""
     for s in sessions:
         wrap = _dict(s.get("turnWrapUp"))
         if not wrap or wrap.get("needsUser") or s.get("isArchived") is True:
             continue
-        ask = transcript_ask(s.get("cliSessionId"), transcripts_dir)
+        cli_id = s.get("cliSessionId")
+        ask = _memo(memo, "ask", _transcript_path(cli_id, transcripts_dir, memo),
+                    lambda: transcript_ask(cli_id, transcripts_dir))
         if ask:
             s["askFromTranscript"] = ask
 
@@ -445,12 +581,14 @@ def transcript_doing(cli_id, transcripts_dir):
     return _one_line(step or typed.strip().split("\n")[0])
 
 
-def attach_doing(sessions, transcripts_dir, now):
+def attach_doing(sessions, transcripts_dir, now, memo=None):
     """Set doingFromTranscript on the sessions that count as working."""
     for s in sessions:
         if s.get("isArchived") is True or classify(s, now) != "working":
             continue
-        doing = transcript_doing(s.get("cliSessionId"), transcripts_dir)
+        cli_id = s.get("cliSessionId")
+        doing = _memo(memo, "doing", _transcript_path(cli_id, transcripts_dir, memo),
+                      lambda: transcript_doing(cli_id, transcripts_dir))
         if doing:
             s["doingFromTranscript"] = doing
 
@@ -481,7 +619,28 @@ def _was_stopped(path):
     return isinstance(content, str) and content.startswith(STOP_MARKER)
 
 
-def subagent_activity(cli_id, transcripts_dir, now):
+def _meta_finished(meta):
+    with open(meta, encoding="utf-8") as f:
+        return _dict(json.load(f)).get("finished") is True
+
+
+def _subagent_metas(cli_id, transcripts_dir, memo=None):
+    """glob's <transcripts_dir>/*/<cli_id>/subagents/agent-*.meta.json, from reused listings with a memo."""
+    if memo is None:
+        return glob.glob(os.path.join(glob.escape(transcripts_dir), "*", cli_id, "subagents", "agent-*.meta.json"))
+    metas = []
+    for folder in _find(transcripts_dir, cli_id, memo):
+        sub = os.path.join(folder, "subagents")
+        try:
+            names = memo.get("listing", sub, lambda: frozenset(os.listdir(sub)))
+        except OSError:
+            continue
+        metas.extend(os.path.join(sub, n) for n in sorted(names)
+                     if n.startswith("agent-") and n.endswith(".meta.json"))
+    return metas
+
+
+def subagent_activity(cli_id, transcripts_dir, now, memo=None):
     """When an unfinished subagent of this session last wrote its transcript (ms), or None.
 
     A turn can end while the subagents it started keep running in the background; the session file then
@@ -492,29 +651,34 @@ def subagent_activity(cli_id, transcripts_dir, now):
     stopped agent never gets finished: true; its transcript's last entry says so (_was_stopped)."""
     if not isinstance(cli_id, str) or not CLI_ID.fullmatch(cli_id):
         return None
-    pattern = os.path.join(glob.escape(transcripts_dir), "*", cli_id, "subagents", "agent-*.meta.json")
     latest = None
-    for meta in glob.glob(pattern):
-        try:
-            with open(meta, encoding="utf-8") as f:
-                finished = _dict(json.load(f)).get("finished") is True
-            started = os.path.getmtime(meta) * 1000
-            written = os.path.getmtime(meta[:-len(".meta.json")] + ".jsonl") * 1000
+    for meta in _subagent_metas(cli_id, transcripts_dir, memo):
+        jsonl = meta[:-len(".meta.json")] + ".jsonl"
+        try:   # cheapest check first: most agents are old or finished
+            if (now - os.path.getmtime(meta) * 1000 > SUBAGENT_MAX_AGE_MS
+                    or _memo(memo, "finished", meta, lambda: _meta_finished(meta))):
+                continue
+            written = os.path.getmtime(jsonl) * 1000
         except (OSError, ValueError, UnicodeDecodeError):
             continue
-        if finished or now - started > SUBAGENT_MAX_AGE_MS or _was_stopped(meta[:-len(".meta.json")] + ".jsonl"):
+        if _memo(memo, "stopped", jsonl, lambda: _was_stopped(jsonl)):
             continue
         if latest is None or written > latest:
             latest = written
     return latest
 
 
-def attach_subagents(sessions, transcripts_dir, now):
+def attach_subagents(sessions, transcripts_dir, now, memo=None):
     """Set subagentActiveAt on finished, unarchived sessions with a subagent still running."""
     for s in sessions:
         if s.get("isArchived") is True or (not s.get("postTurnSummary") and not s.get("turnWrapUp")):
             continue
-        at = subagent_activity(s.get("cliSessionId"), transcripts_dir, now)
+        # A subagent is started by one of the session's turns, so it started no later than the session's last
+        # activity; one started over SUBAGENT_MAX_AGE_MS ago is ignored anyway. Skipping these saves most of
+        # the file checks of a scan (added 2026-12-19).
+        if now - s["lastActivityAt"] > SUBAGENT_MAX_AGE_MS:
+            continue
+        at = subagent_activity(s.get("cliSessionId"), transcripts_dir, now, memo)
         if at is not None:
             s["subagentActiveAt"] = int(at)
 
@@ -725,8 +889,9 @@ def write_status(status, path):
     fd, tmp = tempfile.mkstemp(prefix=".status-", suffix=".tmp", dir=folder)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            # ASCII escapes: a title cut mid-emoji (a lone surrogate) can't break the write.
-            json.dump(status, f, ensure_ascii=True, separators=(",", ":"))
+            # ASCII escapes: a title cut mid-emoji (a lone surrogate) can't break the write. dumps, not dump:
+            # only dumps uses the C encoder (2026-12-19: 1.9 ms → 0.2 ms a scan).
+            f.write(json.dumps(status, ensure_ascii=True, separators=(",", ":")))
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
@@ -895,20 +1060,51 @@ def main(argv=None):
     show.add_argument("--summary", action="store_true", help="print counts only, no titles or folders")
     ap.add_argument("--no-notify", action="store_true", help="don't send banners for new questions")
     ap.add_argument("--notify-test", action="store_true", help="send one made-up banner and exit")
+    ap.add_argument("--every", type=int, metavar="SECONDS",
+                    help="keep running and scan every SECONDS, reading only files that changed")
     args = ap.parse_args(argv)
 
     if args.notify_test:
         _osascript(NOTIFY_TITLE, TEST_BODY)
         return 0
+    if args.every is not None:
+        if args.every < 1:
+            ap.error("--every needs 1 second or more")
+        return run_every(args)
+    return scan(args)
 
+
+def run_every(args):
+    """Scan every args.every seconds, reusing what earlier scans read (FileMemo). Until 2026-12-19 launchd
+    started a new scanner every 10 s, and each one parsed every session file: 0.43 s of CPU and 250 MB each
+    time. Returns 0 when scanner.py changes, so launchd's KeepAlive starts the new code."""
+    memo = FileMemo()
+    code_time = os.stat(CODE_PATH).st_mtime_ns
+    while True:
+        started = time.monotonic()
+        try:
+            scan(args, memo)
+        except Exception as e:  # one bad scan must not end the loop; the next one tries again
+            print("scanner: scan failed (%s)" % e.__class__.__name__, file=sys.stderr)
+        memo.prune()
+        time.sleep(max(0.0, args.every - (time.monotonic() - started)))
+        try:
+            if os.stat(CODE_PATH).st_mtime_ns != code_time:
+                return 0
+        except OSError:
+            return 0
+
+
+def scan(args, memo=None):
+    """One scan: write status.json and send banners. Returns the exit code."""
     now = int(time.time() * 1000)
-    previous = load_previous(args.out)
+    previous = _memo(memo, "status", args.out, lambda: load_previous(args.out))
     sessions, total, cfg = [], 0, None
     try:
-        sessions, problems, total = read_sessions(args.sessions_dir)
-        attach_asks(sessions, args.transcripts_dir)
-        attach_subagents(sessions, args.transcripts_dir, now)
-        attach_doing(sessions, args.transcripts_dir, now)
+        sessions, problems, total = read_sessions(args.sessions_dir, memo)
+        attach_asks(sessions, args.transcripts_dir, memo)
+        attach_subagents(sessions, args.transcripts_dir, now, memo)
+        attach_doing(sessions, args.transcripts_dir, now, memo)
         cfg, error = load_projects(args.projects)
         if error:
             status = error_status(error, total, now)
@@ -922,6 +1118,8 @@ def main(argv=None):
             traceback.print_exc()
     _ensure_private_folder(os.path.dirname(os.path.abspath(args.out)))
     write_status(status, args.out)
+    if memo is not None:
+        memo.put("status", args.out, status)     # the next scan's "previous", without reading it back
     if not args.no_notify:
         try:
             notify(new_questions(previous, status))

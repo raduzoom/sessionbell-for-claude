@@ -38,8 +38,8 @@ paths and session history point at it). Checks and reasons:
 
 When you change how fast the dashboard updates, edit `config.json` (top level, syncs, no titles), not the code:
 
-- `scanEverySeconds` (5–120, default 10): the scanner agent's `StartInterval`. Read by `install.sh` only, so
-  re-run `./install.sh` after changing it.
+- `scanEverySeconds` (5–120, default 10): the scanner agent's `--every` (see "Scanner runs as one process").
+  Read by `install.sh` only, so re-run `./install.sh` after changing it.
 - `pageRefreshSeconds` (2–300, default 5): how often the page re-reads the status. The server reads the file
   on every `GET /config.json` and serves only this key; the page asks once, so reload the page. No restart.
 - `replyEnabled` (default `false`): turns the reply bar on (see "Reply bar"). Only `true` turns it on. The
@@ -55,6 +55,7 @@ When you change how fast the dashboard updates, edit `config.json` (top level, s
     python3 scanner.py              # writes data/status.json; exit 1 when the status is an error
     python3 scanner.py --print      # grouped list with titles + folders with no rule: the user's terminal only
     python3 scanner.py --summary    # counts only: the only real-data output an agent may read
+    python3 scanner.py --every 10   # keeps running, scanning every 10 s (what the login agent runs)
     python3 -B -m unittest          # tests (made-up data); also run with /usr/bin/python3 (3.9)
 
 - Agents never run `--print` and never read `data/` or the app's session files beyond counts and field
@@ -148,7 +149,7 @@ test, Demo build and Release commands). Build output stays in `~/Library/Develop
 
 ## Running at login (Phase 4)
 
-    ./install.sh             # both LaunchAgents: scanner on a timer, server always on; safe to re-run
+    ./install.sh             # both LaunchAgents, both always on (scanner: --every N); safe to re-run
     ./uninstall.sh           # stops both, moves the plists to the Trash; leaves data/ alone
     launchctl kickstart -k gui/$(id -u)/local.sessionbell.server    # restart after editing server.py
     launchctl print gui/$(id -u)/local.sessionbell.scanner           # state, runs, last exit code
@@ -161,6 +162,33 @@ test, Demo build and Release commands). Build output stays in `~/Library/Develop
   only their size or count lines, never read them.
 - The page loads code fresh on reload, but the server keeps its Python code until restarted (the kickstart
   line above). Don't start a second `server.py` by hand on 8790: install.sh refuses to run while one holds it.
+  The scanner needs no restart: it exits when `scanner.py` changes and launchd starts the new code.
+
+## Scanner runs as one process (added 2026-12-19)
+
+When you change how the scanner reads files, or its login agent: it is one long-running process
+(`scanner.py --every N`, launchd `KeepAlive`), not a new process every N s (`StartInterval`, before 2026-12-19).
+The user asked for it after the widget went in; measured on this Mac (Mac Studio, 98 session files):
+
+- Before: each run parsed all session files, 55.7 MB, almost all `remoteMcpServersConfig`, which nothing reads:
+  6.1 billion instructions, about 0.9 s of CPU on the efficiency cores and 250 MB peak, every 10 s.
+- After: about 38 million instructions a scan when idle (about 160x less), about 75 million with sessions busy
+  (about 80x less). About 18–27 MB resident; 64 MB peak once, at the first scan.
+- `FileMemo` keeps what a scan worked out from a file and reuses it while the file's time, size and inode are
+  unchanged; `prune()` ends a scan and forgets files no longer asked for. Each file is checked once a scan.
+  Every reader takes an optional `memo`: without one (the one-shot `scanner.py`), nothing is remembered.
+- Kept per file: session files (without `UNUSED_KEYS`), transcript ask and doing results, subagent meta and
+  stop checks, folder listings of `~/.claude/projects` (`_index` replaces the per-session `glob`), and the
+  status it wrote (the next scan's "previous", for banners).
+- `_parse_session`: a changed session file usually keeps its own ~600 KB `remoteMcpServersConfig` bytes (26
+  versions in 98 files), so its length and crc32 are remembered and an unchanged one is cut out unparsed
+  (1.47 → 0.11 ms a file). A mismatch or anything odd falls back to a full parse.
+- `attach_subagents` skips sessions idle for over 72 hours (`SUBAGENT_MAX_AGE_MS`): their subagents started
+  no later than the session's last activity, so the age rule would ignore them anyway.
+- `write_status` uses `json.dumps` (C encoder) instead of `json.dump` (pure Python): same bytes.
+- A failing scan is logged by exception type and the loop goes on; launchd restarts the process if it dies.
+- To measure: `/usr/bin/time -l` on a run, and compare "instructions retired". CPU time right after a sleep
+  is inflated by the CPU waking up, so it overstates small scans.
 - Snooze, Dismiss, Undo, Show again and Pin write `data/state.json` through `POST /state` (the server is its only
   writer). The page applies the same hide rule as the scanner (`hiddenBy` / `applyState`);
   `tests/test_page_rule.py` runs the page's code in Node against `scanner.hidden_by` (skipped without Node).
