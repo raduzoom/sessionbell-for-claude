@@ -237,6 +237,10 @@
 .row-wrap { position: relative; display: flex; align-items: center; border-radius: var(--r-md); }
 .row-wrap > .row { flex: 1; min-width: 0; width: auto; }
 .row-wrap.is-selected { background: var(--sel); }
+/* The avatar's hover "open" link: over the row's avatar (row padding 16, avatar 48), shown on hover only. */
+.av-open { position: absolute; left: 16px; top: 16px; width: 48px; height: 48px; border-radius: var(--r-pill); display: grid; place-items: center; opacity: 0; transition: opacity var(--dur) var(--ease); }
+.av-open:hover { opacity: 1; }
+.av-open .ic { width: 22px; height: 22px; stroke-width: 2; }
 /* Folder pills (added 2026-12-02): the folder name above each same-folder group of rows. */
 .fpill { display: flex; width: fit-content; align-items: center; gap: 6px; height: 22px; max-width: calc(100% - 32px); margin: 8px 0 0 16px; padding: 0 10px; border-radius: var(--r-pill); font: 500 12px/16px var(--font); }
 .row-wrap.after-group { margin-top: 16px; } /* ends the group above: this row has no pill */
@@ -1369,7 +1373,14 @@ a.btn { text-decoration: none; }
     // Right-click on a row opens the same menu at the pointer, in every layout (render() places it).
     var ctx = S.menu === 'ctx:' + card.sessionId
       ? h('div', { class: 'menu ctx-menu glass-strong', role: 'menu', 'aria-label': 'More actions', onkeydown: menuKeys }, menuItems(card, true)) : null;
-    return h('div', { class: 'row-wrap' + (showSel ? ' is-selected' : '') }, [h('button', props, inner), more, ctx]);
+    // Hovering the avatar turns it into an "open" icon that opens the session in the Claude app (added
+    // 2026-12-19, the user's ask). A sibling laid over the avatar, since a link can't sit inside the row's
+    // button. Out of the tab order: Enter on a row already opens it.
+    var link = kind !== 'sched' ? safeLink(card) : null;
+    var avOpen = link ? h('a', { class: 'av-open ' + avClass(card, items), href: link, tabindex: -1,
+                                 'aria-label': 'Open session: ' + str(card.title), title: 'Open session',
+                                 onclick: function () { openSession(card); } }, [icon('out')]) : null;
+    return h('div', { class: 'row-wrap' + (showSel ? ' is-selected' : '') }, [h('button', props, inner), avOpen, more, ctx]);
   }
   // Folder pills (added 2026-12-02): the folder's name above the first row of each same-folder group.
   // Outside .row-wrap, so the selected-row highlight never covers it; screen readers skip it. Its colour is
