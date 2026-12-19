@@ -122,8 +122,20 @@ Install and open it (if `~/Applications/Sessionbell.app` already exists, quit it
 mkdir -p "$HOME/Applications" && ditto "$HOME/Library/Developer/SessionbellBuild/Build/Products/Release/Sessionbell.app" "$HOME/Applications/Sessionbell.app" && open "$HOME/Applications/Sessionbell.app"
 ```
 
+Check that macOS lists one copy, the one in `~/Applications`:
+
+```bash
+pluginkit -m -A -D -v -i local.sessionbell.host.widget
+```
+
 Then open Notification Center (click the date in the menu bar), choose **Edit Widgets**, search for
-Sessionbell and add it. The app doesn't need to stay open.
+Sessionbell and add the large widget. The app doesn't need to stay open.
+
+If the widget says it's unavailable, restart the dashboard server, then press the widget's refresh button:
+
+```bash
+launchctl kickstart -k gui/$(id -u)/local.sessionbell.server
+```
 
 **Using it**
 
